@@ -1,0 +1,204 @@
+{
+  "records": [
+    {
+      "vpcOrVnet": null,
+      "subnet": null,
+      "byoip": false,
+      "tags": {
+        "owner": "payments"
+      },
+      "attachedTo": null,
+      "cloud": "aws",
+      "scope": "111122223333",
+      "region": "eu-west-2",
+      "publicIp": "18.130.0.1",
+      "kind": "eip",
+      "resourceId": "eipalloc-0a1",
+      "status": "idle",
+      "owner": "payments",
+      "monthlyCostUsd": 3.65
+    },
+    {
+      "vpcOrVnet": null,
+      "subnet": null,
+      "byoip": false,
+      "tags": {
+        "team": "data"
+      },
+      "attachedTo": {
+        "type": "EC2 instance",
+        "id": "i-0abc"
+      },
+      "cloud": "aws",
+      "scope": "111122223333",
+      "region": "eu-west-2",
+      "publicIp": "18.130.0.2",
+      "kind": "eip",
+      "resourceId": "eipalloc-0b2",
+      "status": "attached_to_stopped",
+      "owner": "data",
+      "monthlyCostUsd": 3.65
+    },
+    {
+      "vpcOrVnet": "vpc-1",
+      "subnet": "subnet-1",
+      "byoip": false,
+      "tags": {},
+      "attachedTo": {
+        "type": "EC2 instance",
+        "id": "i-0def"
+      },
+      "cloud": "aws",
+      "scope": "111122223333",
+      "region": "us-east-1",
+      "publicIp": "3.8.0.1",
+      "kind": "auto_assigned",
+      "resourceId": "eni-0c3",
+      "status": "in_use",
+      "owner": null,
+      "monthlyCostUsd": 3.65
+    },
+    {
+      "vpcOrVnet": null,
+      "subnet": null,
+      "byoip": false,
+      "tags": {},
+      "attachedTo": {
+        "type": "ALB",
+        "id": "app/web|prod/1"
+      },
+      "cloud": "aws",
+      "scope": "111122223333",
+      "region": "us-east-1",
+      "publicIp": "35.176.0.1",
+      "kind": "service_managed",
+      "resourceId": "eni-0d4",
+      "status": "in_use",
+      "owner": null,
+      "monthlyCostUsd": 3.65
+    },
+    {
+      "vpcOrVnet": null,
+      "subnet": null,
+      "byoip": false,
+      "tags": {},
+      "attachedTo": null,
+      "cloud": "azure",
+      "scope": "sub-1",
+      "region": "uksouth",
+      "publicIp": "20.0.0.1",
+      "kind": "azure_public_ip",
+      "resourceId": "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Network/publicIPAddresses/spare",
+      "status": "idle",
+      "sku": "Standard",
+      "allocation": "Static",
+      "prefixId": null,
+      "owner": null,
+      "monthlyCostUsd": 3.65
+    }
+  ],
+  "prefixes": [
+    {
+      "cloud": "azure",
+      "scope": "sub-1",
+      "region": "uksouth",
+      "resourceId": "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Network/publicIPPrefixes/big",
+      "cidr": "20.2.0.0/28",
+      "totalIps": 16,
+      "allocatedIps": 1,
+      "utilisationPct": 6.3,
+      "tags": {
+        "owner": "networks"
+      },
+      "owner": "networks",
+      "monthlyCostUsd": 70.08
+    }
+  ],
+  "findings": [
+    {
+      "type": "underused_prefix",
+      "severity": "warn",
+      "resourceId": "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Network/publicIPPrefixes/big",
+      "message": "Prefix big (20.2.0.0/28) in uksouth has 1 of 16 addresses allocated (6.3%), and every address in it is charged.",
+      "monthlySavingUsd": 61.32
+    },
+    {
+      "type": "idle_ip",
+      "severity": "warn",
+      "resourceId": "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Network/publicIPAddresses/spare",
+      "message": "20.0.0.1 (spare) in uksouth is not attached to anything. Release it if nothing needs it.",
+      "monthlySavingUsd": 3.65
+    },
+    {
+      "type": "idle_ip",
+      "severity": "warn",
+      "resourceId": "eipalloc-0a1",
+      "message": "18.130.0.1 (eipalloc-0a1) in eu-west-2 is not attached to anything. Release it if nothing needs it.",
+      "monthlySavingUsd": 3.65
+    },
+    {
+      "type": "ip_on_stopped_resource",
+      "severity": "warn",
+      "resourceId": "eipalloc-0b2",
+      "message": "18.130.0.2 (eipalloc-0b2) in eu-west-2 is attached to EC2 instance i-0abc, which is stopped, and is still charged.",
+      "monthlySavingUsd": 3.65
+    },
+    {
+      "type": "auto_assign_public_ip",
+      "severity": "warn",
+      "resourceId": "subnet-1",
+      "message": "subnet-1 in us-east-1 (default VPC) gives every instance launched into it a public IPv4 address (1 attached now).",
+      "monthlySavingUsd": null
+    },
+    {
+      "type": "auto_assign_public_ip",
+      "severity": "info",
+      "resourceId": "subnet-2",
+      "message": "subnet-2 in us-east-1 gives every instance launched into it a public IPv4 address (0 attached now).",
+      "monthlySavingUsd": null
+    }
+  ],
+  "summary": {
+    "totalAddresses": 21,
+    "totalMonthlyUsd": 88.33,
+    "idleAddresses": 2,
+    "idleMonthlyUsd": 7.3,
+    "byCloud": {
+      "aws": {
+        "addresses": 4,
+        "monthlyUsd": 14.6
+      },
+      "azure": {
+        "addresses": 17,
+        "monthlyUsd": 73.73
+      }
+    },
+    "byOwner": {
+      "payments": {
+        "addresses": 1,
+        "monthlyUsd": 3.65
+      },
+      "data": {
+        "addresses": 1,
+        "monthlyUsd": 3.65
+      },
+      "untagged": {
+        "addresses": 3,
+        "monthlyUsd": 10.95
+      },
+      "networks": {
+        "addresses": 16,
+        "monthlyUsd": 70.08
+      }
+    }
+  },
+  "pricing": {
+    "source": "bundled",
+    "generatedAt": "2026-01-01",
+    "awsUsdPerIpHour": 0.005,
+    "awsCheckedAt": "2026-12-04"
+  },
+  "warnings": [
+    "aws ap-east-1: Access denied."
+  ]
+}

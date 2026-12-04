@@ -17,6 +17,10 @@ import { discoverCisco, CiscoScanError, WHAT_NXIP_NEVER_DOES } from './cisco.js'
 import { readKnownHosts, KnownHostsError, type KnownHostEntry } from './known-hosts.js';
 import type { UnknownHostKey } from './ssh.js';
 import { AgentConfigError, defaultDependencies, loadAgentConfig, runAgent } from './agent.js';
+import { PUBLIC_IP_FORMATS, PUBLIC_IP_PROVIDERS, idleExitCode, loadPricingOptions, runPublicIpScan, type PublicIpFormat } from './public-ip/cli.js';
+import { formatPublicIpJson, formatPublicIpMarkdown, formatPublicIpTable } from './public-ip/report/index.js';
+import { PricingOverrideError, type DisplayCurrency, type PricingOverride } from './public-ip/pricing/index.js';
+import type { PublicIpSection } from './public-ip/types.js';
 
 interface ParsedArgs {
   command: string;
@@ -57,6 +61,14 @@ interface ParsedArgs {
   environment?: string;
   /** agent. */
   config?: string;
+  /** public-ips, and the public IP part of scan. */
+  format?: string;
+  failOnIdle: boolean;
+  refreshPrices: boolean;
+  currency?: string;
+  ownerTags?: string[];
+  /** scan only: false with --no-public-ips. */
+  publicIps: boolean;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -78,6 +90,9 @@ function parseArgs(argv: string[]): ParsedArgs {
     hosts: [],
     staticOnly: false,
     includePublic: false,
+    failOnIdle: false,
+    refreshPrices: false,
+    publicIps: true,
   };
 
   // `scan` takes one or more providers as leading positionals, so
@@ -156,6 +171,18 @@ function parseArgs(argv: string[]): ParsedArgs {
       args.environment = rest[++i];
     } else if (arg === '--config') {
       args.config = rest[++i];
+    } else if (arg === '--format') {
+      args.format = rest[++i];
+    } else if (arg === '--fail-on-idle') {
+      args.failOnIdle = true;
+    } else if (arg === '--refresh-prices') {
+      args.refreshPrices = true;
+    } else if (arg === '--currency') {
+      args.currency = rest[++i];
+    } else if (arg === '--owner-tags') {
+      args.ownerTags = (rest[++i] ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+    } else if (arg === '--no-public-ips') {
+      args.publicIps = false;
     }
   }
 
@@ -198,12 +225,17 @@ function printUsage(stream: 'out' | 'err' = 'err') {
   write('                     [--include-default-networks]');
   write('                     [--redact] [--json] [--emit-manifest] [-o FILE]');
   write('                     [--fail-on-overlap]   exit 1 if a real conflict is found');
+  write('                     [--no-public-ips]     skip the public IP summary (aws and azure include it by default)');
   write('         aws:   [--region NAME,...] [--profile NAME]');
   write('         azure: [--subscription ID,...]');
   write('         cisco: --host HOST[:PORT] [--host ...] [--user NAME] [--key-file PATH]');
   write('                [--known-hosts PATH] [--vrf NAME,...] [--static-only] [--include-public]');
   write('                [--pool CIDR,...] [--site NAME] [--environment NAME]');
   write('                credentials: NXIP_SSH_USER, NXIP_SSH_PASSWORD, or --key-file');
+  write(`       ${CLI} public-ips <aws|azure> [aws|azure] [--format table|json|markdown] [-o FILE]`);
+  write('                     [--fail-on-idle]      exit 2 if any public IP is idle');
+  write('                     [--refresh-prices] [--currency CODE] [--owner-tags KEY,...]');
+  write('                     public IPv4 addresses, what they cost (list-price estimates), and which are idle');
   write(`       ${CLI} agent --config <agent.yaml>   read devices on a schedule, file change proposals (needs NXIP_API_KEY)`);
   write(`       ${CLI} scaffold -f <site.yaml> [-o <manifest.yaml>]`);
   write(`       ${CLI} <plan|apply> -f <manifest.yaml> [--api-key KEY] [--url URL] [--organization ID] [--auto-approve]`);
@@ -223,7 +255,7 @@ function printUsage(stream: 'out' | 'err' = 'err') {
   write('this machine. It never contacts nxip. To compare against what your nxip');
   write(`organization already holds, use \`${CLI} plan -f <manifest.yaml>\` instead.`);
   write('');
-  write('scan and scaffold need no nxip account. plan, apply, tree, mcp and agent need an API key.');
+  write('scan, public-ips and scaffold need no nxip account. plan, apply, tree, mcp and agent need an API key.');
   write('');
   write('What nxip never does, on your network:');
   for (const line of WHAT_NXIP_NEVER_DOES) write(`  ${line}`);
@@ -252,7 +284,7 @@ async function listPoolsQuietly(options: Parameters<typeof listPools>[0]) {
   }
 }
 
-const COMMANDS = new Set(['scan', 'scaffold', 'plan', 'apply', 'mcp', 'tree', 'agent']);
+const COMMANDS = new Set(['scan', 'public-ips', 'scaffold', 'plan', 'apply', 'mcp', 'tree', 'agent']);
 
 /**
  * How `scan cisco` treats a host key that is not in known_hosts: it asks,
@@ -292,6 +324,52 @@ function loadKnownHostsForScan(path: string | undefined): KnownHostEntry[] {
   return [];
 }
 
+/**
+ * Prices and display currency for a public IP run: nxip.pricing.yaml from
+ * the working directory, and --currency checked against its rates. Null,
+ * with the reason printed and exit 1 set, when either is unusable. Called
+ * before any cloud is read, so the mistake costs a second, not a scan.
+ */
+function loadPublicIpPricing(args: ParsedArgs): { override: PricingOverride; currency: DisplayCurrency } | null {
+  try {
+    return loadPricingOptions({ currency: args.currency });
+  } catch (error) {
+    console.error(error instanceof PricingOverrideError ? error.message : `Could not read nxip.pricing.yaml: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+    return null;
+  }
+}
+
+function publicIpRunOptions(args: ParsedArgs, providers: string[]) {
+  return {
+    providers,
+    regions: args.regions,
+    profile: args.profile,
+    subscriptions: args.subscriptions,
+    refreshPrices: args.refreshPrices,
+    currency: args.currency,
+    ownerTags: args.ownerTags,
+  };
+}
+
+function renderPublicIps(section: PublicIpSection, format: PublicIpFormat, currency: DisplayCurrency, providers: string[]): string {
+  if (format === 'json') return formatPublicIpJson(section);
+  if (format === 'markdown') return formatPublicIpMarkdown(section, { currency });
+  return formatPublicIpTable(section, { currency, providers });
+}
+
+/**
+ * --fail-on-idle. Exit 2, kept apart from exit 1 (an error, a failed plan,
+ * or --fail-on-overlap) so CI can tell "idle addresses" from "broken".
+ * When something has already set 1, that stands: the run failed, and
+ * reporting it as merely idle would hide that.
+ */
+function applyIdleExitCode(section: PublicIpSection): void {
+  const code = idleExitCode(section);
+  if (code === 0) return;
+  console.error(`${section.summary.idleAddresses} idle public IP address${section.summary.idleAddresses === 1 ? '' : 'es'} found (--fail-on-idle).`);
+  if (!process.exitCode) process.exitCode = code;
+}
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -351,6 +429,57 @@ async function main() {
     return;
   }
 
+  // public-ips is the focused entry point (spec 5.2): public IPv4 addresses
+  // and what they cost, nothing else, so it is quick. Before the API-key
+  // gate for the same reason as scan: it needs no nxip account, and the only
+  // call beyond the cloud APIs is the optional, anonymous price refresh.
+  if (args.command === 'public-ips') {
+    const supported: readonly string[] = PUBLIC_IP_PROVIDERS;
+    const unknown = args.providers.filter((p) => !supported.includes(p));
+    if (args.providers.length === 0 || unknown.length > 0) {
+      console.error(`Usage: ${CLI} public-ips <aws|azure> [aws|azure] [--format table|json|markdown] [-o FILE] [--fail-on-idle] [--refresh-prices] [--currency CODE] [--owner-tags a,b]`);
+      console.error(
+        unknown.length > 0
+          ? `Unknown provider${unknown.length === 1 ? '' : 's'} ${unknown.map((u) => `"${u}"`).join(', ')}. Supported: aws, azure.`
+          : 'Missing provider. Supported: aws, azure.'
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const format = (args.format ?? 'table') as PublicIpFormat;
+    if (!PUBLIC_IP_FORMATS.includes(format)) {
+      console.error(`--format must be one of ${PUBLIC_IP_FORMATS.join(', ')} (got "${args.format ?? ''}").`);
+      process.exitCode = 1;
+      return;
+    }
+    const pricing = loadPublicIpPricing(args);
+    if (!pricing) return;
+
+    let section: PublicIpSection;
+    try {
+      section = await runPublicIpScan(publicIpRunOptions(args, args.providers), pricing.override);
+    } catch (error) {
+      const known = error instanceof AwsScanError || error instanceof AzureScanError;
+      console.error(known ? (error as Error).message : `public-ips failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const text = renderPublicIps(section, format, pricing.currency, args.providers);
+    // The table lists what could not be read; JSON and Markdown carry it in
+    // the document, which may be going to a file or a pipe, so it is said on
+    // stderr as well.
+    if (format !== 'table') for (const warning of section.warnings) console.error(`Not read: ${warning}`);
+    if (args.output) {
+      writeFileSync(args.output, text, 'utf-8');
+      console.log(`Wrote ${args.output}.`);
+    } else {
+      process.stdout.write(text);
+    }
+    if (args.failOnIdle) applyIdleExitCode(section);
+    return;
+  }
+
   // scan reads a cloud account and analyses it entirely locally. Like
   // scaffold, it sits before the API-key gate on purpose: the whole point is
   // that someone can get something useful out of nxip before they have an
@@ -375,6 +504,18 @@ async function main() {
     const site = args.site ?? 'on-prem';
     const environment = args.environment ?? 'production';
     const ciscoPools = args.providers.includes('cisco') && args.pool ? args.pool.split(',').map((p) => p.trim()).filter(Boolean) : undefined;
+
+    // Public IPs ride along by default for the clouds (spec 5.2). Not for an
+    // emitted manifest, which stays exactly what plan and apply consume
+    // (spec A.2.1), and not under --redact, which does not cover addresses
+    // or owner tags yet: a report meant for sharing must not carry them.
+    const publicIpClouds = args.providers.filter((p) => (PUBLIC_IP_PROVIDERS as readonly string[]).includes(p));
+    const wantPublicIps = args.publicIps && publicIpClouds.length > 0 && !args.emitManifest && !args.redact;
+    if (args.publicIps && publicIpClouds.length > 0 && args.redact) {
+      console.error('Note: the public IP summary is left out under --redact, which does not cover addresses or owner tags yet. Pass --no-public-ips to silence this.');
+    }
+    const publicIpPricing = wantPublicIps ? loadPublicIpPricing(args) : null;
+    if (wantPublicIps && !publicIpPricing) return;
 
     // Each provider is scanned separately then merged, so one estate is
     // analysed as a whole. That is where cross-cloud findings come from: no
@@ -440,6 +581,19 @@ async function main() {
 
     const report = analyseDiscovery(discovery, { sharedRanges, includeDefaultNetworks: args.includeDefaultNetworks });
 
+    // After the collision scan has already worked with these credentials, a
+    // failure here (most likely a policy without the extra Describe calls)
+    // skips the summary rather than failing a scan that answered its main
+    // question. Region and subscription refusals are already warnings inside.
+    let publicIps: PublicIpSection | null = null;
+    if (wantPublicIps && publicIpPricing) {
+      try {
+        publicIps = await runPublicIpScan(publicIpRunOptions(args, publicIpClouds), publicIpPricing.override);
+      } catch (error) {
+        console.error(`Public IP summary skipped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
     // Set here rather than at the end, because every branch below returns
     // its own way and one of them would otherwise skip it. Nothing was
     // read from any device the run named, so the run failed even though
@@ -459,11 +613,15 @@ async function main() {
           cisco: { environment, site, pools: ciscoPools },
         })
       : [];
+    // Public IPs go in the JSON report as `publicIps`, and after the
+    // collision report in text. Never in the manifest (spec A.2.1).
     const output = args.emitManifest
       ? manifests[0]?.text ?? ''
       : args.json
-        ? `${JSON.stringify(report, null, 2)}\n`
-        : formatScanReport(report);
+        ? `${JSON.stringify(publicIps ? { ...report, publicIps } : report, null, 2)}\n`
+        : publicIps && publicIpPricing
+          ? `${formatScanReport(report)}\n${formatPublicIpTable(publicIps, { currency: publicIpPricing.currency, providers: publicIpClouds })}`
+          : formatScanReport(report);
 
     if (args.emitManifest && args.redact) {
       console.error(
@@ -541,6 +699,7 @@ async function main() {
     if (args.failOnOverlap && report.clusters.length > 0) {
       process.exitCode = 1;
     }
+    if (args.failOnIdle && publicIps) applyIdleExitCode(publicIps);
 
     if (!args.emitManifest && !args.json && report.totals.networks > 0) {
       // Name the file after what was actually scanned, so an estate with

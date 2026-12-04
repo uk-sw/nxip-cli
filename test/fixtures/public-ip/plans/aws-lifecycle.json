@@ -1,0 +1,208 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.5",
+  "resource_changes": [
+    {
+      "address": "aws_eip.old_vpn",
+      "mode": "managed",
+      "type": "aws_eip",
+      "name": "old_vpn",
+      "change": {
+        "actions": ["delete"],
+        "before": { "id": "eipalloc-0aaa", "domain": "vpc", "public_ip": "203.0.113.10", "public_ipv4_pool": "amazon", "tags": {} },
+        "after": null,
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_eip.retagged",
+      "mode": "managed",
+      "type": "aws_eip",
+      "name": "retagged",
+      "change": {
+        "actions": ["update"],
+        "before": { "id": "eipalloc-0bbb", "domain": "vpc", "public_ip": "203.0.113.11", "public_ipv4_pool": "amazon", "tags": {} },
+        "after": { "id": "eipalloc-0bbb", "domain": "vpc", "public_ip": "203.0.113.11", "public_ipv4_pool": "amazon", "tags": { "owner": "payments" } },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_eip.renumbered",
+      "mode": "managed",
+      "type": "aws_eip",
+      "name": "renumbered",
+      "change": {
+        "actions": ["delete", "create"],
+        "before": { "id": "eipalloc-0ccc", "domain": "vpc", "public_ip": "203.0.113.12", "public_ipv4_pool": "amazon" },
+        "after": { "domain": "vpc", "public_ipv4_pool": "amazon" },
+        "after_unknown": { "id": true, "public_ip": true }
+      }
+    },
+    {
+      "address": "aws_instance.app",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "app",
+      "change": {
+        "actions": ["create", "delete"],
+        "before": { "id": "i-0aaa", "associate_public_ip_address": true, "public_ip": "198.51.100.5", "subnet_id": "subnet-0public" },
+        "after": { "associate_public_ip_address": true, "subnet_id": "subnet-0public" },
+        "after_unknown": { "id": true, "public_ip": true }
+      }
+    },
+    {
+      "address": "aws_instance.quiet",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "quiet",
+      "change": {
+        "actions": ["delete", "create"],
+        "before": { "id": "i-0bbb", "associate_public_ip_address": false, "public_ip": "", "subnet_id": "subnet-0private" },
+        "after": { "associate_public_ip_address": false, "subnet_id": "subnet-0private" },
+        "after_unknown": { "id": true, "public_ip": true }
+      }
+    },
+    {
+      "address": "aws_instance.in_existing_public_subnet",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "in_existing_public_subnet",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "ami": "ami-0123456789abcdef0", "instance_type": "t3.micro", "subnet_id": "subnet-0public" },
+        "after_unknown": { "id": true, "associate_public_ip_address": true, "public_ip": true }
+      }
+    },
+    {
+      "address": "aws_subnet.public",
+      "mode": "managed",
+      "type": "aws_subnet",
+      "name": "public",
+      "change": {
+        "actions": ["no-op"],
+        "before": { "id": "subnet-0public", "map_public_ip_on_launch": true, "cidr_block": "10.0.1.0/24" },
+        "after": { "id": "subnet-0public", "map_public_ip_on_launch": true, "cidr_block": "10.0.1.0/24" },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_subnet.app_b",
+      "mode": "managed",
+      "type": "aws_subnet",
+      "name": "app_b",
+      "change": {
+        "actions": ["update"],
+        "before": { "id": "subnet-0appb", "map_public_ip_on_launch": false, "cidr_block": "10.0.3.0/24" },
+        "after": { "id": "subnet-0appb", "map_public_ip_on_launch": true, "cidr_block": "10.0.3.0/24" },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_subnet.already_public",
+      "mode": "managed",
+      "type": "aws_subnet",
+      "name": "already_public",
+      "change": {
+        "actions": ["update"],
+        "before": { "id": "subnet-0already", "map_public_ip_on_launch": true, "tags": {} },
+        "after": { "id": "subnet-0already", "map_public_ip_on_launch": true, "tags": { "Name": "x" } },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_lb.web",
+      "mode": "managed",
+      "type": "aws_lb",
+      "name": "web",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "id": "arn:aws:elasticloadbalancing:eu-west-2:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+          "internal": false,
+          "load_balancer_type": "application",
+          "subnets": ["subnet-0a", "subnet-0b"],
+          "subnet_mapping": [
+            { "subnet_id": "subnet-0a", "allocation_id": "", "outpost_id": "", "private_ipv4_address": "", "ipv6_address": "" },
+            { "subnet_id": "subnet-0b", "allocation_id": "", "outpost_id": "", "private_ipv4_address": "", "ipv6_address": "" }
+          ]
+        },
+        "after": {
+          "id": "arn:aws:elasticloadbalancing:eu-west-2:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+          "internal": false,
+          "load_balancer_type": "application",
+          "subnets": ["subnet-0a", "subnet-0b", "subnet-0c"]
+        },
+        "after_unknown": { "subnet_mapping": true }
+      }
+    },
+    {
+      "address": "aws_lb.nlb_eips",
+      "mode": "managed",
+      "type": "aws_lb",
+      "name": "nlb_eips",
+      "change": {
+        "actions": ["delete"],
+        "before": {
+          "internal": false,
+          "load_balancer_type": "network",
+          "subnets": ["subnet-0a", "subnet-0b"],
+          "subnet_mapping": [
+            { "subnet_id": "subnet-0a", "allocation_id": "eipalloc-0n1", "outpost_id": "", "private_ipv4_address": "", "ipv6_address": "" },
+            { "subnet_id": "subnet-0b", "allocation_id": "eipalloc-0n2", "outpost_id": "", "private_ipv4_address": "", "ipv6_address": "" }
+          ]
+        },
+        "after": null,
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_eip.unchanged",
+      "mode": "managed",
+      "type": "aws_eip",
+      "name": "unchanged",
+      "change": {
+        "actions": ["no-op"],
+        "before": { "id": "eipalloc-0ddd", "domain": "vpc", "public_ipv4_pool": "amazon" },
+        "after": { "id": "eipalloc-0ddd", "domain": "vpc", "public_ipv4_pool": "amazon" },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_eip.forgotten",
+      "mode": "managed",
+      "type": "aws_eip",
+      "name": "forgotten",
+      "change": {
+        "actions": ["forget"],
+        "before": { "id": "eipalloc-0eee", "domain": "vpc", "public_ipv4_pool": "amazon" },
+        "after": null,
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "data.aws_eip.lookup",
+      "mode": "data",
+      "type": "aws_eip",
+      "name": "lookup",
+      "change": {
+        "actions": ["read"],
+        "before": null,
+        "after": { "public_ipv4_pool": "amazon" },
+        "after_unknown": { "id": true }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.logs",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "logs",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "bucket": "logs" },
+        "after_unknown": { "id": true }
+      }
+    }
+  ]
+}

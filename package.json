@@ -30,6 +30,15 @@
   "bin": {
     "nxip": "./dist/index.js"
   },
+  "exports": {
+    "./public-ip": {
+      "types": "./dist/public-ip/index.d.ts",
+      "import": "./dist/public-ip/index.js",
+      "default": "./dist/public-ip/index.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist"
   ],
@@ -44,7 +53,8 @@
     "prepare": "npm run build",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prices:azure": "tsx scripts/generate-azure-prices.ts"
   },
   "dependencies": {
     "@aws-sdk/client-ec2": "^3.1125.0",
@@ -60,6 +70,7 @@
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/ssh2": "^1.15.6",
+    "aws-sdk-client-mock": "^4.1.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^4.1.11"
