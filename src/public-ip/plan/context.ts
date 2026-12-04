@@ -11,10 +11,11 @@ export interface PlanContext {
   /** The configuration expression for one attribute of a resource, if the plan carries it. */
   expression(address: string, attribute: string): ConfigExpression | undefined;
   /**
-   * The planned resources an attribute refers to, resolved relative to the
-   * referring resource's module. `aws_subnet.app` from inside
-   * `module.net[0]` finds `module.net[0].aws_subnet.app` and, if the subnet
-   * has count or for_each, every instance of it.
+   * The planned resources an attribute refers to, resolved within the
+   * referring resource's own module instance. `aws_subnet.app` from inside
+   * `module.net[0]` finds `module.net[0].aws_subnet.app`, never
+   * `module.net[1]`'s. An indexed reference (`aws_subnet.p[0]`) finds that
+   * instance only; an unindexed one to a counted resource finds them all.
    */
   referencedResources(address: string, attribute: string): PlanResourceChange[];
   /** Planned resources of a type whose `after.<attribute>` equals a known value. */
@@ -40,9 +41,17 @@ function isExpression(value: unknown): value is ConfigExpression {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** The module part of a full address: everything before the resource's own `type.name`. */
-function modulePrefix(change: PlanResourceChange): string {
-  return change.module_address ? `${change.module_address}.` : '';
+/** Reference roots that are not resources in this module. */
+const NOT_RESOURCES = ['var', 'local', 'module', 'data', 'each', 'count', 'path', 'terraform', 'self'];
+
+/** `[0]` and `["a"]` to `0` and `a`, so an index in a reference and in an address compare equal. */
+function indexKey(bracketed: string): string {
+  const inner = bracketed.slice(1, -1);
+  try {
+    return String(JSON.parse(inner));
+  } catch {
+    return inner;
+  }
 }
 
 export function buildPlanContext(plan: TerraformPlanJson): PlanContext {
@@ -66,20 +75,40 @@ export function buildPlanContext(plan: TerraformPlanJson): PlanContext {
     referencedResources(address, attribute) {
       const change = resources.get(address);
       const refs = expression(address, attribute)?.references ?? [];
-      const prefix = change ? modulePrefix(change) : '';
-      const found = new Map<string, PlanResourceChange>();
+      // A reference in configuration is relative to its module, and at plan
+      // time it means the module *instance* the referring resource is in:
+      // `aws_subnet.this` inside module.tier["private"] is that instance's
+      // subnet, never module.tier["public"]'s. So candidates must share the
+      // referring resource's full module address, keys and all.
+      const moduleAddress = change?.module_address ?? '';
+
+      // Terraform lists `aws_subnet.p[0].id`, `aws_subnet.p[0]` and a bare
+      // `aws_subnet.p` for one indexed reference. Where any reference to a
+      // resource carries an index, only those indexes are meant; the bare
+      // form widens to every instance only when nothing narrower is given.
+      const wanted = new Map<string, Set<string>>();
       for (const ref of refs) {
-        // A reference reads `aws_subnet.app.id` or `aws_subnet.app`, possibly
-        // indexed. `var.x`, `local.x` and `module.x.output` lead out of what
-        // the plan can resolve, so they are skipped.
-        const match = /^([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/.exec(ref);
-        if (!match || ['var', 'local', 'module', 'data', 'each', 'count', 'path', 'terraform', 'self'].includes(match[1] ?? '')) continue;
-        const target = configAddress(`${prefix}${match[1]}.${match[2]}`);
-        for (const [candidateAddress, candidate] of resources) {
-          if (configAddress(candidateAddress) === target && candidate.type === match[1]) found.set(candidateAddress, candidate);
-        }
+        // `var.x`, `local.x` and `module.x.output` lead out of what the plan
+        // can resolve, so they are skipped.
+        const match = /^([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(\[[^\]]+\])?/.exec(ref);
+        if (!match || NOT_RESOURCES.includes(match[1] ?? '')) continue;
+        const key = `${match[1]}.${match[2]}`;
+        const indexes = wanted.get(key) ?? new Set<string>();
+        if (match[3]) indexes.add(indexKey(match[3]));
+        wanted.set(key, indexes);
       }
-      return [...found.values()];
+
+      const found: PlanResourceChange[] = [];
+      for (const candidate of resources.values()) {
+        if ((candidate.module_address ?? '') !== moduleAddress) continue;
+        const local = moduleAddress ? candidate.address.slice(moduleAddress.length + 1) : candidate.address;
+        const instance = /^([^[]+)(\[[^\]]+\])?$/.exec(local);
+        const indexes = instance?.[1] ? wanted.get(instance[1]) : undefined;
+        if (!indexes) continue;
+        if (indexes.size > 0 && !(instance?.[2] && indexes.has(indexKey(instance[2])))) continue;
+        found.push(candidate);
+      }
+      return found;
     },
     findByAttribute(type, attribute, value) {
       const types = Array.isArray(type) ? type : [type];

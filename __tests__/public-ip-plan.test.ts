@@ -148,6 +148,50 @@ describe('public IP plan rules: AWS delete, update and replace', () => {
   });
 });
 
+describe('public IP plan rules: multi-instance modules and indexed references (real plan JSON)', () => {
+  // From aws-multi-instance-source/: module.tier for_each over public and
+  // private, module.edge with count = 2, and an ALB naming two of three
+  // counted subnets by index.
+  const delta = computePublicIpDelta(plan('aws-multi-instance'), { priceBook: book });
+
+  it('resolves a reference inside a for_each module within its own instance only', () => {
+    expect(row(delta, 'module.tier["public"].aws_instance.this')).toMatchObject({ addressDelta: 1, estimated: true });
+    expect(row(delta, 'module.tier["private"].aws_instance.this')).toBeUndefined();
+  });
+
+  it('counts each count-module instance\'s ALB on its own two subnets', () => {
+    expect(row(delta, 'module.edge[0].aws_lb.web')).toMatchObject({ addressDelta: 2, detail: '2 subnets' });
+    expect(row(delta, 'module.edge[1].aws_lb.web')).toMatchObject({ addressDelta: 2, detail: '2 subnets' });
+  });
+
+  it('respects explicit indexes: two of three counted subnets is two', () => {
+    expect(row(delta, 'aws_lb.indexed')).toMatchObject({ addressDelta: 2, detail: '2 subnets' });
+  });
+
+  it('totals: one public instance, two ALBs of two, one ALB of two', () => {
+    expect(delta.totals.addressDelta).toBe(1 + 4 + 2);
+  });
+});
+
+describe('public IP plan rules: replace with the public IP only known after apply', () => {
+  // The provider leaves associate_public_ip_address out of `after` and marks
+  // it unknown when the config does not set it, even when the instance had
+  // one: the subnet (here not in the plan) decides at launch.
+  const delta = computePublicIpDelta(plan('aws-replace'), { priceBook: book });
+
+  it('carries the address an instance had over a replace, marked estimated', () => {
+    expect(row(delta, 'aws_instance.app')).toMatchObject({ action: 'replace', addressesBefore: 1, addressesAfter: 1, addressDelta: 0, yearlyUsdDelta: 0, estimated: true });
+  });
+
+  it('carries "no address" over too', () => {
+    expect(row(delta, 'aws_instance.worker')).toBeUndefined();
+  });
+
+  it('nets the plan to the one new EIP, so a max-new gate of 0 sees +1', () => {
+    expect(delta.totals).toMatchObject({ addressDelta: 1, yearlyUsdDelta: 43.8 });
+  });
+});
+
 describe('public IP plan rules: Azure', () => {
   const delta = computePublicIpDelta(plan('azure'), { priceBook: book });
 
@@ -186,7 +230,7 @@ describe('public IP plan rules: Azure', () => {
 });
 
 describe('public IP delta invariants', () => {
-  for (const name of ['aws-create', 'aws-lifecycle', 'azure']) {
+  for (const name of ['aws-create', 'aws-lifecycle', 'aws-multi-instance', 'aws-replace', 'azure']) {
     it(`${name}: the header totals are the sum of the rows`, () => {
       const delta = computePublicIpDelta(plan(name), { priceBook: book });
       const sum = (pick: (r: (typeof delta.rows)[number]) => number) => Math.round(delta.rows.reduce((s, r) => s + pick(r), 0) * 100) / 100;
