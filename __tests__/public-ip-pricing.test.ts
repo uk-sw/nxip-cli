@@ -70,9 +70,13 @@ describe('the Azure price table', () => {
       [
         item({}),
         item({ meterName: 'Basic IPv4 Dynamic Public IP - Free', retailPrice: 0 }),
-        item({ currencyCode: 'EUR', retailPrice: 1 }),
-        item({ type: 'DevTestConsumption', retailPrice: 1 }),
-        item({ tierMinimumUnits: 100, retailPrice: 1 }),
+        // Each rejected row in a region of its own, so keeping any one of
+        // them would add a region to the table rather than hide behind the
+        // USD row it would otherwise collide with.
+        item({ currencyCode: 'EUR', armRegionName: 'francecentral', retailPrice: 1 }),
+        item({ type: 'DevTestConsumption', armRegionName: 'westus', retailPrice: 1 }),
+        item({ tierMinimumUnits: 100, armRegionName: 'eastasia', retailPrice: 1 }),
+        item({ unitOfMeasure: '1/Month', armRegionName: 'japaneast', retailPrice: 1 }),
         item({ productName: 'Public IP Prefix', meterName: 'Standard Static IP Addresses', retailPrice: 0.006 }),
         item({ armRegionName: 'usgovvirginia', retailPrice: 0.00625 }),
       ],

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { buildPublicIpSection } from '../src/public-ip/findings/index.js';
+import { buildPublicIpSection, DEFAULT_OWNER_TAGS, resolveOwner } from '../src/public-ip/findings/index.js';
 import { createPriceBook, type AzurePriceTable } from '../src/public-ip/pricing/index.js';
 import { formatPublicIpJson, formatPublicIpMarkdown, formatPublicIpTable } from '../src/public-ip/report/index.js';
 import type { PublicIpDiscovery } from '../src/public-ip/discovery/types.js';
@@ -61,6 +61,18 @@ describe('public IP report invariants', () => {
     expect(Math.round(clouds.reduce((s, c) => s + c.monthlyUsd, 0) * 100) / 100).toBe(section.summary.totalMonthlyUsd);
     const owners = Object.values(section.summary.byOwner);
     expect(owners.reduce((s, c) => s + c.addresses, 0)).toBe(section.summary.totalAddresses);
+  });
+
+  it('owner is the first configured tag key that is set, in order', () => {
+    expect(resolveOwner({ team: 'data', owner: 'payments' }, DEFAULT_OWNER_TAGS)).toBe('payments');
+    expect(resolveOwner({ CostCenter: 'cc-9', Team: 'web' }, DEFAULT_OWNER_TAGS)).toBe('web');
+    expect(resolveOwner({ owner: '  ' }, DEFAULT_OWNER_TAGS)).toBeNull();
+  });
+
+  it('--owner-tags replaces the default keys', () => {
+    const custom = buildPublicIpSection(DISCOVERY, { priceBook: createPriceBook({ azure: AZURE }), ownerTags: ['team'] });
+    expect(custom.records.find((r) => r.resourceId === 'eipalloc-0b2')?.owner).toBe('data');
+    expect(custom.records.find((r) => r.resourceId === 'eipalloc-0a1')?.owner).toBeNull();
   });
 
   it('untagged addresses land in the untagged bucket', () => {
