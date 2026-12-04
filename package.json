@@ -44,7 +44,8 @@
     "prepare": "npm run build",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prices:azure": "tsx scripts/generate-azure-prices.ts"
   },
   "dependencies": {
     "@aws-sdk/client-ec2": "^3.1125.0",
