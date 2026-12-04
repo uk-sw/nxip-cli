@@ -30,6 +30,15 @@
   "bin": {
     "nxip": "./dist/index.js"
   },
+  "exports": {
+    "./public-ip": {
+      "types": "./dist/public-ip/index.d.ts",
+      "import": "./dist/public-ip/index.js",
+      "default": "./dist/public-ip/index.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist"
   ],
