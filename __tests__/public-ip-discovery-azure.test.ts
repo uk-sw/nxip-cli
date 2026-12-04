@@ -68,7 +68,7 @@ function reader(overrides: Partial<AzureSubscriptionReader> = {}): AzureSubscrip
     publicIpPrefixes: () => each(PREFIXES),
     networkInterfaces: () => each(NICS),
     // Case differs from the NIC's VM id on purpose: Azure ids are case-insensitive.
-    vmPowerStates: async () => new Map([[`${VM}/VM1`.toLowerCase(), 'PowerState/deallocated'], [`${VM}/vm2`.toLowerCase(), 'PowerState/running']]),
+    vmPowerStates: async () => ({ states: new Map([[`${VM}/VM1`.toLowerCase(), 'PowerState/deallocated'], [`${VM}/vm2`.toLowerCase(), 'PowerState/running']]), truncated: false }),
     ...overrides,
   };
 }
@@ -139,7 +139,7 @@ describe('Azure public IP discovery', () => {
 
   it('skips NIC and VM reads when no address is on a NIC', async () => {
     const networkInterfaces = vi.fn(() => each(NICS));
-    const vmPowerStates = vi.fn(async () => new Map<string, string>());
+    const vmPowerStates = vi.fn(async () => ({ states: new Map<string, string>(), truncated: false }));
     await discover(reader({ publicIpAddresses: () => each(ADDRESSES.filter((a) => !/networkInterfaces/.test(a.ipConfiguration?.id ?? ''))), networkInterfaces, vmPowerStates }));
     expect(networkInterfaces).not.toHaveBeenCalled();
     expect(vmPowerStates).not.toHaveBeenCalled();
@@ -149,6 +149,20 @@ describe('Azure public IP discovery', () => {
     const result = await discover(reader({ vmPowerStates: async () => { throw new Error('HTTP 403'); } }));
     expect(byName(result.records, 'static-on-stopped')?.status).toBe('in_use');
     expect(result.warnings[0]).toMatch(/could not read VM power state/);
+  });
+
+  it('keeps every address and prefix when the NIC listing fails, and says so', async () => {
+    const failing = { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(Object.assign(new Error('Internal error'), { name: 'InternalServerError' })) }) };
+    const result = await discover(reader({ networkInterfaces: () => failing as AsyncIterable<NetworkInterface> }));
+    expect(result.records.length).toBe(8);
+    expect(result.prefixes.length).toBe(2);
+    expect(byName(result.records, 'web')).toMatchObject({ status: 'in_use', attachedTo: { type: 'NIC', id: 'rg/vm2-nic' } });
+    expect(result.warnings).toEqual([expect.stringMatching(/could not read network interfaces/)]);
+  });
+
+  it('says so when the VM power-state read stops at its page limit', async () => {
+    const result = await discover(reader({ vmPowerStates: async () => ({ states: new Map(), truncated: true }) }));
+    expect(result.warnings).toEqual([expect.stringMatching(/VM power state.*page limit/)]);
   });
 
   it('turns one refusing subscription into a warning and keeps the rest', async () => {
@@ -186,10 +200,18 @@ describe('VM power state read', () => {
         : { value: [{ id: `${VM}/VM1`, properties: { instanceView: { statuses: [{ code: 'ProvisioningState/succeeded' }, { code: 'PowerState/deallocated' }] } } }], nextLink: 'https://management.azure.com/next?page2' };
       return new Response(JSON.stringify(body), { status: 200 });
     });
-    const states = await listVmPowerStates({ getToken: async () => ({ token: 't0ken' }) }, SUB, fetchImpl as unknown as typeof fetch);
+    const { states, truncated } = await listVmPowerStates({ getToken: async () => ({ token: 't0ken' }) }, SUB, fetchImpl as unknown as typeof fetch);
+    expect(truncated).toBe(false);
     expect(states.get(`${VM}/vm1`.toLowerCase())).toBe('PowerState/deallocated');
     expect(states.get(`${VM}/vm2`.toLowerCase())).toBe('PowerState/running');
     expect(urls.every((u) => u.startsWith('https://management.azure.com/'))).toBe(true);
     expect(urls[0]).toContain('statusOnly=true');
+  });
+
+  it('stops at the page limit and reports that it did', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ value: [], nextLink: 'https://management.azure.com/next' }), { status: 200 }));
+    const { truncated } = await listVmPowerStates({ getToken: async () => ({ token: 't' }) }, SUB, fetchImpl as unknown as typeof fetch);
+    expect(truncated).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(200);
   });
 });

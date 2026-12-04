@@ -37,9 +37,21 @@ export interface AzureSubscriptionReader {
   publicIpAddresses(): AsyncIterable<PublicIPAddress>;
   publicIpPrefixes(): AsyncIterable<PublicIPPrefix>;
   networkInterfaces(): AsyncIterable<NetworkInterface>;
-  /** Lower-cased VM resource id to its PowerState code, e.g. `PowerState/deallocated`. */
-  vmPowerStates(): Promise<Map<string, string>>;
+  /**
+   * Lower-cased VM resource id to its PowerState code, e.g.
+   * `PowerState/deallocated`. `truncated` when the read stopped at its page
+   * limit, so the caller can say the states it has are not all of them.
+   */
+  vmPowerStates(): Promise<VmPowerStates>;
 }
+
+export interface VmPowerStates {
+  states: Map<string, string>;
+  truncated: boolean;
+}
+
+/** Pages of VMs read before stopping: a guard against a nextLink that never ends. */
+export const VM_POWER_STATE_PAGE_LIMIT = 200;
 
 export interface AzurePublicIpOptions {
   subscriptions?: string[];
@@ -105,13 +117,13 @@ async function defaultDeps(fallback: string[]): Promise<NonNullable<AzurePublicI
 }
 
 /** Every VM's power state in a subscription, following nextLink. */
-export async function listVmPowerStates(credential: TokenCredentialLike, subscriptionId: string, fetchImpl?: typeof fetch): Promise<Map<string, string>> {
+export async function listVmPowerStates(credential: TokenCredentialLike, subscriptionId: string, fetchImpl?: typeof fetch): Promise<VmPowerStates> {
   const token = await credential.getToken('https://management.azure.com/.default');
   if (!token) throw new Error('No token for Azure Resource Manager.');
   const states = new Map<string, string>();
   let url: string | undefined =
     `https://management.azure.com/subscriptions/${encodeURIComponent(subscriptionId)}/providers/Microsoft.Compute/virtualMachines?api-version=${COMPUTE_API_VERSION}&statusOnly=true`;
-  for (let page = 0; url && page < 200; page++) {
+  for (let page = 0; url && page < VM_POWER_STATE_PAGE_LIMIT; page++) {
     const body = (await getJsonWithRetry(url, { fetchImpl, headers: { Authorization: `Bearer ${token.token}` }, timeoutMs: 30_000 })) as {
       value?: { id?: string; properties?: { instanceView?: { statuses?: { code?: string }[] } } }[];
       nextLink?: string;
@@ -122,7 +134,8 @@ export async function listVmPowerStates(credential: TokenCredentialLike, subscri
     }
     url = body.nextLink || undefined;
   }
-  return states;
+  // A nextLink still in hand means the limit stopped the read, not the end.
+  return { states, truncated: url !== undefined };
 }
 
 async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {
@@ -144,10 +157,30 @@ async function scanSubscription(subscriptionId: string, reader: AzureSubscriptio
   const onNics = v4.some((a) => /\/networkInterfaces\//i.test(a.ipConfiguration?.id ?? ''));
   const nics = new Map<string, NetworkInterface>();
   let powerStates = new Map<string, string>();
+  let nicsRead = false;
   if (onNics) {
-    for (const nic of await collect(reader.networkInterfaces())) if (nic.id) nics.set(nic.id.toLowerCase(), nic);
+    // Like the power-state read below, a failure here costs detail, not the
+    // subscription: without NICs an address cannot be traced to its VM, but
+    // every address and prefix is still there to count and cost.
     try {
-      powerStates = await reader.vmPowerStates();
+      for (const nic of await collect(reader.networkInterfaces())) if (nic.id) nics.set(nic.id.toLowerCase(), nic);
+      nicsRead = true;
+    } catch (error) {
+      if (isAzureCredentialsFailure(error)) throw error;
+      warnings.push(
+        `azure subscription ${subscriptionId}: could not read network interfaces (${error instanceof Error ? error.message : String(error)}); addresses on VMs are shown without their VM, and those on deallocated VMs as in use.`
+      );
+    }
+  }
+  if (nicsRead) {
+    try {
+      const read = await reader.vmPowerStates();
+      powerStates = read.states;
+      if (read.truncated) {
+        warnings.push(
+          `azure subscription ${subscriptionId}: VM power state read stopped at its page limit (${VM_POWER_STATE_PAGE_LIMIT} pages); addresses on deallocated VMs beyond it are reported as in use.`
+        );
+      }
     } catch (error) {
       if (isAzureCredentialsFailure(error)) throw error;
       warnings.push(
