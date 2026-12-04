@@ -12,6 +12,7 @@
 
 import type {
   Address,
+  DescribeInstancesCommandOutput,
   DescribeNetworkInterfacesCommandOutput,
   DescribeSubnetsCommandOutput,
   DescribeVpcsCommandOutput,
@@ -130,18 +131,34 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
   for (const ni of interfaces) if (ni.Attachment?.InstanceId && publicAssociations(ni).length > 0) instanceIds.add(ni.Attachment.InstanceId);
   const instances = new Map<string, Instance>();
   const ids = [...instanceIds];
+  let instanceStateIncomplete = false;
   for (let i = 0; i < ids.length; i += INSTANCE_BATCH) {
+    // An instance-id filter, not InstanceIds: with InstanceIds, one id that
+    // no longer exists (an instance terminated between the two listings)
+    // fails the whole call with InvalidInstanceID.NotFound. A filter returns
+    // the ones that exist. Filtered results can page, so NextToken is
+    // followed.
     try {
-      const response = await client.send(new sdk.DescribeInstancesCommand({ InstanceIds: ids.slice(i, i + INSTANCE_BATCH) }));
-      for (const reservation of response.Reservations ?? []) {
-        for (const instance of reservation.Instances ?? []) if (instance.InstanceId) instances.set(instance.InstanceId, instance);
-      }
+      let pageToken: string | undefined;
+      do {
+        const response: DescribeInstancesCommandOutput = await client.send(
+          new sdk.DescribeInstancesCommand({ Filters: [{ Name: 'instance-id', Values: ids.slice(i, i + INSTANCE_BATCH) }], NextToken: pageToken })
+        );
+        for (const reservation of response.Reservations ?? []) {
+          for (const instance of reservation.Instances ?? []) if (instance.InstanceId) instances.set(instance.InstanceId, instance);
+        }
+        pageToken = response.NextToken;
+      } while (pageToken);
     } catch (error) {
       if (isCredentialsFailure(error)) throw error;
-      // Without instance state, an EIP on a stopped instance reads as in use:
-      // less useful, still true about the cost. Said rather than hidden.
-      warnings.push(`aws ${region}: could not read instance state (${describeAwsFailure(error, 'ec2:DescribeInstances')}); addresses on stopped instances are reported as in use.`);
-      break;
+      // One batch failing (throttled, say) costs that batch's instance
+      // state, not every batch after it.
+      if (!instanceStateIncomplete) {
+        // Without instance state, an EIP on a stopped instance reads as in
+        // use: less useful, still true about the cost. Said rather than hidden.
+        warnings.push(`aws ${region}: could not read instance state (${describeAwsFailure(error, 'ec2:DescribeInstances')}); some addresses on stopped instances may be reported as in use.`);
+      }
+      instanceStateIncomplete = true;
     }
   }
 
@@ -178,7 +195,11 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
     const instance = ni.Attachment?.InstanceId ? instances.get(ni.Attachment.InstanceId) : undefined;
     for (const association of publicAssociations(ni)) {
       const ip = association.PublicIp as string;
-      if (association.IpOwnerId === 'amazon' && ni.SubnetId) {
+      // Counted for the auto-assign finding only when an instance got the
+      // address from the subnet setting: Amazon owns the addresses on some
+      // service interfaces too (endpoints, Lambda), which the setting did
+      // not hand out.
+      if (association.IpOwnerId === 'amazon' && ni.SubnetId && ni.Attachment?.InstanceId && !isServiceInterface(ni)) {
         autoAssignedBySubnet.set(ni.SubnetId, (autoAssignedBySubnet.get(ni.SubnetId) ?? 0) + 1);
       }
       // Already known as an Elastic IP: the EIP record has its identity, and

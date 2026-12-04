@@ -182,9 +182,22 @@ describe('AWS public IP discovery', () => {
     ]);
   });
 
+  it('counts only instances that got an address from the auto-assign setting, not service interfaces', async () => {
+    stubLondon();
+    // A service-managed interface in the same subnet whose address Amazon
+    // also owns: not an instance the subnet setting gave an address to.
+    const endpoint = {
+      NetworkInterfaceId: 'eni-endpoint', OwnerId: ACCOUNT, InterfaceType: 'vpc_endpoint', RequesterManaged: true, VpcId: 'vpc-default', SubnetId: 'subnet-default',
+      Association: { PublicIp: '3.8.0.50', IpOwnerId: 'amazon' },
+    } as NetworkInterface;
+    ec2.on(DescribeNetworkInterfacesCommand, { NextToken: 'page2', MaxResults: 1000 }).resolves({ NetworkInterfaces: [...LONDON.interfaces.slice(4), endpoint] });
+    const { autoAssignSubnets } = await discoverAwsPublicIps({ regions: ['eu-west-2'] });
+    expect(autoAssignSubnets.find((s) => s.subnetId === 'subnet-default')?.autoAssignedCount).toBe(1);
+  });
+
   it('asks only about the instances an address points at', async () => {
     await discover();
-    const asked = ec2.commandCalls(DescribeInstancesCommand).flatMap((c) => c.args[0].input.InstanceIds ?? []);
+    const asked = ec2.commandCalls(DescribeInstancesCommand).flatMap((c) => c.args[0].input.Filters?.find((f) => f.Name === 'instance-id')?.Values ?? []);
     expect(asked.sort()).toEqual(['i-auto', 'i-running', 'i-stopped']);
   });
 
@@ -219,6 +232,48 @@ describe('AWS public IP discovery', () => {
     ec2.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-west-2' }, { RegionName: 'us-east-1' }] });
     const result = await discoverAwsPublicIps({});
     expect(new Set(result.records.map((r) => r.region))).toEqual(new Set(['eu-west-2', 'us-east-1']));
+  });
+
+  // DescribeInstances with InstanceIds fails the whole call when any one
+  // id no longer exists (InvalidInstanceID.NotFound): an instance
+  // terminated between the two listings is enough. An instance-id filter
+  // returns what exists. The mock answers as EC2 does in both cases.
+  function describeInstancesLikeEc2(instances: { InstanceId: string; State: { Name: 'stopped' | 'running' } }[]) {
+    ec2.on(DescribeInstancesCommand).callsFake(async (input: { InstanceIds?: string[]; Filters?: { Name?: string; Values?: string[] }[] }) => {
+      if (input.InstanceIds?.some((id) => !instances.find((i) => i.InstanceId === id))) {
+        throw Object.assign(new Error('The instance ID does not exist'), { name: 'InvalidInstanceID.NotFound' });
+      }
+      const wanted = input.InstanceIds ?? input.Filters?.find((f) => f.Name === 'instance-id')?.Values ?? [];
+      return { Reservations: [{ Instances: instances.filter((i) => wanted.includes(i.InstanceId)) }] };
+    });
+  }
+
+  it('still sees a stopped instance when another referenced instance no longer exists', async () => {
+    stubLondon();
+    describeInstancesLikeEc2([
+      { InstanceId: 'i-stopped', State: { Name: 'stopped' } },
+      { InstanceId: 'i-running', State: { Name: 'running' } },
+    ]);
+    const { records, warnings } = await discoverAwsPublicIps({ regions: ['eu-west-2'] });
+    expect(records.find((r) => r.publicIp === '18.130.0.2')?.status).toBe('attached_to_stopped');
+    expect(warnings).toEqual([]);
+  });
+
+  it('a failed instance batch does not abandon the batches after it', async () => {
+    stubLondon();
+    // 150 instances, each with an idle-looking associated EIP, the stopped
+    // one last: it falls in the second batch of 100.
+    const many = Array.from({ length: 150 }, (_, n) => ({ PublicIp: `52.0.${Math.floor(n / 250)}.${n % 250}`, AllocationId: `eipalloc-${n}`, AssociationId: `eipassoc-${n}`, InstanceId: n === 149 ? 'i-late-stopped' : `i-${n}`, PublicIpv4Pool: 'amazon' }));
+    ec2.on(DescribeAddressesCommand).resolves({ Addresses: many });
+    let call = 0;
+    ec2.on(DescribeInstancesCommand).callsFake(async () => {
+      call++;
+      if (call === 1) throw Object.assign(new Error('Rate exceeded'), { name: 'RequestLimitExceeded' });
+      return { Reservations: [{ Instances: [{ InstanceId: 'i-late-stopped', State: { Name: 'stopped' } }] }] };
+    });
+    const { records, warnings } = await discoverAwsPublicIps({ regions: ['eu-west-2'] });
+    expect(records.find((r) => r.resourceId === 'eipalloc-149')?.status).toBe('attached_to_stopped');
+    expect(warnings).toEqual([expect.stringContaining('could not read instance state')]);
   });
 
   it('makes no call but Describe*', async () => {
