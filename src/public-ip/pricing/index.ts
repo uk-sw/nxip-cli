@@ -52,9 +52,12 @@ export const PRICE_KEYS = {
   azureByoip: 'azure:byoip',
   azurePrefixDerived: 'azure:prefix-derived',
   azureIpv6: 'azure:ipv6',
+  // A Dynamic Azure address with nothing running behind it: Azure bills a
+  // dynamic address only while its resource runs.
+  azureNotBilled: 'azure:not-billed',
 } as const;
 
-const FREE_KEYS = new Set<string>([PRICE_KEYS.awsByoip, PRICE_KEYS.azureByoip, PRICE_KEYS.azurePrefixDerived, PRICE_KEYS.azureIpv6]);
+const FREE_KEYS = new Set<string>([PRICE_KEYS.awsByoip, PRICE_KEYS.azureByoip, PRICE_KEYS.azurePrefixDerived, PRICE_KEYS.azureIpv6, PRICE_KEYS.azureNotBilled]);
 
 /**
  * Azure prefix billing, settled 2026-12-04 (spec 4.3's open question): the

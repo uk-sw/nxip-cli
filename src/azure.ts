@@ -141,6 +141,19 @@ export async function listSubscriptions(credential: unknown, fallback: string[])
 }
 
 /**
+ * Whether the identity itself is the problem, as opposed to one
+ * subscription refusing it. The public IP discovery stops on the first and
+ * carries on past the second, as the AWS side does per region.
+ */
+export function isAzureCredentialsFailure(error: unknown): boolean {
+  const name = error instanceof Error ? error.name : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return /CredentialUnavailable|DefaultAzureCredential|no credential|AuthenticationRequired|ExpiredAuthenticationToken|InvalidAuthenticationToken/i.test(
+    `${name} ${message}`
+  );
+}
+
+/**
  * Turns SDK errors into something a person can act on. `resource` names
  * what the calling scan reads, so the public IP discovery's access-denied
  * message names public IPs rather than virtual networks.

@@ -7,6 +7,7 @@
 // subpath promises no network dependencies (spec section 7), so the PR
 // Action can import it without pulling in a fetch.
 
+import { getJsonWithRetry } from '../http.js';
 import { AZURE_RETAIL_FILTER, AZURE_RETAIL_PRICES_URL, buildAzurePriceTable, type AzurePriceTable, type AzureRetailItem } from './azure-table.js';
 
 export class PriceRefreshError extends Error {}
@@ -26,17 +27,18 @@ export interface FetchAzurePricesOptions {
  * to a ceiling, so a misbehaving response cannot loop for ever.
  */
 export async function fetchAzurePriceTable(options: FetchAzurePricesOptions = {}): Promise<AzurePriceTable> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 20_000;
-  const retries = options.retries ?? 2;
   const now = options.now ?? (() => new Date());
-
   let url: string | undefined = `${AZURE_RETAIL_PRICES_URL}?${new URLSearchParams({ $filter: AZURE_RETAIL_FILTER }).toString()}`;
   const items: AzureRetailItem[] = [];
 
   for (let page = 0; url; page++) {
     if (page >= 50) throw new PriceRefreshError('Azure Retail Prices API returned more pages than expected; stopped.');
-    const body = await getJson(fetchImpl, url, timeoutMs, retries);
+    let body: { Items?: unknown; NextPageLink?: unknown };
+    try {
+      body = (await getJsonWithRetry(url, { fetchImpl: options.fetchImpl, timeoutMs: options.timeoutMs, retries: options.retries })) as typeof body;
+    } catch (error) {
+      throw new PriceRefreshError(`Could not fetch Azure prices (${error instanceof Error ? error.message : String(error)}).`);
+    }
     items.push(...(Array.isArray(body.Items) ? (body.Items as AzureRetailItem[]) : []));
     url = typeof body.NextPageLink === 'string' && body.NextPageLink ? body.NextPageLink : undefined;
   }
@@ -49,26 +51,4 @@ export async function fetchAzurePriceTable(options: FetchAzurePricesOptions = {}
     throw new PriceRefreshError('Azure Retail Prices API returned no public IP meters.');
   }
   return table;
-}
-
-async function getJson(
-  fetchImpl: typeof fetch,
-  url: string,
-  timeoutMs: number,
-  retries: number
-): Promise<{ Items?: unknown; NextPageLink?: unknown }> {
-  let lastError = '';
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (response.ok) return (await response.json()) as { Items?: unknown; NextPageLink?: unknown };
-      lastError = `HTTP ${response.status}`;
-      // A 4xx other than 429 will not improve on a retry.
-      if (response.status !== 429 && response.status < 500) break;
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
-    }
-    if (attempt < retries) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
-  }
-  throw new PriceRefreshError(`Could not fetch Azure prices (${lastError}).`);
 }

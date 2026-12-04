@@ -1,0 +1,230 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockClient } from 'aws-sdk-client-mock';
+import {
+  DescribeAddressesCommand,
+  DescribeInstancesCommand,
+  DescribeNetworkInterfacesCommand,
+  DescribeRegionsCommand,
+  DescribeSubnetsCommand,
+  DescribeVpcsCommand,
+  EC2Client,
+  type NetworkInterface,
+} from '@aws-sdk/client-ec2';
+import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
+import { discoverAwsPublicIps } from '../src/public-ip/discovery/aws.js';
+import { buildPublicIpSection } from '../src/public-ip/findings/index.js';
+import { createPriceBook } from '../src/public-ip/pricing/index.js';
+import { AwsScanError } from '../src/aws.js';
+
+// The real EC2Client and command classes, with send() answered per region
+// from the fixtures below. The discovery imports the SDK lazily, and the
+// mock patches the shared class, so the lazily-imported client is the
+// mocked one.
+const ec2 = mockClient(EC2Client);
+const sts = mockClient(STSClient);
+
+const ACCOUNT = '111122223333';
+
+/** One region's estate: every case in spec section 8's AWS list. */
+const LONDON = {
+  addresses: [
+    // Idle: never associated.
+    { PublicIp: '18.130.0.1', AllocationId: 'eipalloc-idle', PublicIpv4Pool: 'amazon', Tags: [{ Key: 'owner', Value: 'payments' }] },
+    // On a stopped instance.
+    { PublicIp: '18.130.0.2', AllocationId: 'eipalloc-stopped', AssociationId: 'eipassoc-2', InstanceId: 'i-stopped', NetworkInterfaceId: 'eni-stopped', PublicIpv4Pool: 'amazon' },
+    // On an ENI that is attached to a running instance: also listed by DescribeNetworkInterfaces.
+    { PublicIp: '18.130.0.3', AllocationId: 'eipalloc-running', AssociationId: 'eipassoc-3', InstanceId: 'i-running', NetworkInterfaceId: 'eni-running', PublicIpv4Pool: 'amazon' },
+    // The NAT gateway's EIP.
+    { PublicIp: '18.130.0.4', AllocationId: 'eipalloc-nat', AssociationId: 'eipassoc-4', NetworkInterfaceId: 'eni-nat', PublicIpv4Pool: 'amazon' },
+    // BYOIP, idle.
+    { PublicIp: '198.51.100.7', AllocationId: 'eipalloc-byoip', PublicIpv4Pool: 'ipv4pool-ec2-0abc' },
+    // Associated with a spare ENI that is attached to nothing: idle money.
+    { PublicIp: '18.130.0.5', AllocationId: 'eipalloc-parked', AssociationId: 'eipassoc-5', NetworkInterfaceId: 'eni-spare', PublicIpv4Pool: 'amazon' },
+  ],
+  interfaces: [
+    {
+      NetworkInterfaceId: 'eni-stopped', OwnerId: ACCOUNT, InterfaceType: 'interface', VpcId: 'vpc-main', SubnetId: 'subnet-a',
+      Attachment: { InstanceId: 'i-stopped' },
+      Association: { PublicIp: '18.130.0.2', IpOwnerId: ACCOUNT, AllocationId: 'eipalloc-stopped' },
+      PrivateIpAddresses: [{ Primary: true, Association: { PublicIp: '18.130.0.2', IpOwnerId: ACCOUNT, AllocationId: 'eipalloc-stopped' } }],
+    },
+    {
+      NetworkInterfaceId: 'eni-running', OwnerId: ACCOUNT, InterfaceType: 'interface', VpcId: 'vpc-main', SubnetId: 'subnet-a',
+      Attachment: { InstanceId: 'i-running' },
+      Association: { PublicIp: '18.130.0.3', IpOwnerId: ACCOUNT, AllocationId: 'eipalloc-running' },
+      PrivateIpAddresses: [
+        { Primary: true, Association: { PublicIp: '18.130.0.3', IpOwnerId: ACCOUNT, AllocationId: 'eipalloc-running' } },
+        // A secondary private IP with its own auto-assigned public association.
+        { Primary: false, Association: { PublicIp: '3.8.0.9', IpOwnerId: 'amazon' } },
+      ],
+    },
+    {
+      // Auto-assigned at launch in an auto-assign subnet.
+      NetworkInterfaceId: 'eni-auto', OwnerId: ACCOUNT, InterfaceType: 'interface', VpcId: 'vpc-default', SubnetId: 'subnet-default',
+      Attachment: { InstanceId: 'i-auto' },
+      Association: { PublicIp: '3.8.0.1', IpOwnerId: 'amazon' },
+      PrivateIpAddresses: [{ Primary: true, Association: { PublicIp: '3.8.0.1', IpOwnerId: 'amazon' } }],
+    },
+    {
+      NetworkInterfaceId: 'eni-nat', OwnerId: ACCOUNT, InterfaceType: 'natGateway', RequesterManaged: true, VpcId: 'vpc-main', SubnetId: 'subnet-a',
+      Description: 'Interface for NAT Gateway nat-0123456789abcdef0',
+      Association: { PublicIp: '18.130.0.4', IpOwnerId: ACCOUNT, AllocationId: 'eipalloc-nat' },
+    },
+    ...[1, 2, 3].map((n) => ({
+      // An ALB spread over three subnets: three ENIs, three addresses.
+      NetworkInterfaceId: `eni-alb-${n}`, OwnerId: ACCOUNT, InterfaceType: 'interface', RequesterManaged: true, VpcId: 'vpc-main', SubnetId: `subnet-${n}`,
+      Description: 'ELB app/web/50dc6c495c0c9188',
+      Association: { PublicIp: `35.176.0.${n}`, IpOwnerId: 'amazon-elb' },
+    })),
+    { NetworkInterfaceId: 'eni-spare', OwnerId: ACCOUNT, InterfaceType: 'interface', VpcId: 'vpc-main', SubnetId: 'subnet-a', Association: { PublicIp: '18.130.0.5', IpOwnerId: ACCOUNT, AllocationId: 'eipalloc-parked' } },
+    // A private-only interface: nothing public, must not appear.
+    { NetworkInterfaceId: 'eni-private', OwnerId: ACCOUNT, InterfaceType: 'interface', VpcId: 'vpc-main', SubnetId: 'subnet-a', Attachment: { InstanceId: 'i-private' } },
+  ] as NetworkInterface[],
+  subnets: [
+    { SubnetId: 'subnet-default', VpcId: 'vpc-default', MapPublicIpOnLaunch: true, DefaultForAz: true },
+    { SubnetId: 'subnet-public', VpcId: 'vpc-main', MapPublicIpOnLaunch: true, Tags: [{ Key: 'Name', Value: 'public' }] },
+    { SubnetId: 'subnet-a', VpcId: 'vpc-main', MapPublicIpOnLaunch: false },
+  ],
+  instances: [
+    { InstanceId: 'i-stopped', State: { Name: 'stopped' as const }, Tags: [{ Key: 'team', Value: 'data' }] },
+    { InstanceId: 'i-running', State: { Name: 'running' as const }, Tags: [{ Key: 'Owner', Value: 'web' }] },
+    { InstanceId: 'i-auto', State: { Name: 'running' as const } },
+  ],
+};
+
+function stubLondon() {
+  ec2.on(DescribeAddressesCommand).resolves({ Addresses: LONDON.addresses });
+  // Two pages, to prove NextToken is followed.
+  ec2.on(DescribeNetworkInterfacesCommand).resolves({ NetworkInterfaces: LONDON.interfaces.slice(0, 4), NextToken: 'page2' });
+  ec2.on(DescribeNetworkInterfacesCommand, { NextToken: 'page2', MaxResults: 1000 }).resolves({ NetworkInterfaces: LONDON.interfaces.slice(4) });
+  ec2.on(DescribeSubnetsCommand).resolves({ Subnets: LONDON.subnets });
+  ec2.on(DescribeVpcsCommand).resolves({ Vpcs: [{ VpcId: 'vpc-default', IsDefault: true }, { VpcId: 'vpc-main', IsDefault: false }] });
+  ec2.on(DescribeInstancesCommand).resolves({ Reservations: [{ Instances: LONDON.instances }] });
+}
+
+describe('AWS public IP discovery', () => {
+  beforeEach(() => {
+    ec2.reset();
+    sts.reset();
+    sts.on(GetCallerIdentityCommand).resolves({ Account: ACCOUNT });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  async function discover() {
+    stubLondon();
+    return discoverAwsPublicIps({ regions: ['eu-west-2'] });
+  }
+  const find = (records: Awaited<ReturnType<typeof discover>>['records'], ip: string) => records.find((r) => r.publicIp === ip);
+
+  it('finds every public address once: EIPs, auto-assigned, secondary and ALB, with the EIP/ENI overlap merged', async () => {
+    const { records } = await discover();
+    expect(records.map((r) => r.publicIp).sort()).toEqual(
+      ['18.130.0.1', '18.130.0.2', '18.130.0.3', '18.130.0.4', '18.130.0.5', '198.51.100.7', '3.8.0.1', '3.8.0.9', '35.176.0.1', '35.176.0.2', '35.176.0.3'].sort()
+    );
+    expect(records.every((r) => r.scope === ACCOUNT && r.region === 'eu-west-2')).toBe(true);
+  });
+
+  it('classifies an unassociated EIP as idle', async () => {
+    expect(find((await discover()).records, '18.130.0.1')).toMatchObject({ kind: 'eip', status: 'idle', resourceId: 'eipalloc-idle', tags: { owner: 'payments' } });
+  });
+
+  it('classifies an EIP on a spare, unattached ENI as idle', async () => {
+    expect(find((await discover()).records, '18.130.0.5')?.status).toBe('idle');
+  });
+
+  it('classifies an EIP on a stopped instance, and takes the instance\'s tags for ownership', async () => {
+    expect(find((await discover()).records, '18.130.0.2')).toMatchObject({
+      status: 'attached_to_stopped',
+      attachedTo: { type: 'EC2 instance', id: 'i-stopped' },
+      tags: { team: 'data' },
+    });
+  });
+
+  it('keeps the EIP identity for an address both listings see', async () => {
+    expect(find((await discover()).records, '18.130.0.3')).toMatchObject({ kind: 'eip', resourceId: 'eipalloc-running', status: 'in_use', vpcOrVnet: 'vpc-main', subnet: 'subnet-a' });
+  });
+
+  it('reads a public association on a secondary private IP', async () => {
+    expect(find((await discover()).records, '3.8.0.9')).toMatchObject({ kind: 'auto_assigned', resourceId: 'eni-running', status: 'in_use' });
+  });
+
+  it('labels an auto-assigned address on an instance', async () => {
+    expect(find((await discover()).records, '3.8.0.1')).toMatchObject({ kind: 'auto_assigned', attachedTo: { type: 'EC2 instance', id: 'i-auto' } });
+  });
+
+  it('counts an ALB over three subnets as three service-managed addresses', async () => {
+    const alb = (await discover()).records.filter((r) => r.attachedTo?.type === 'ALB');
+    expect(alb).toHaveLength(3);
+    expect(alb.every((r) => r.kind === 'service_managed' && r.attachedTo?.id === 'app/web/50dc6c495c0c9188')).toBe(true);
+  });
+
+  it('counts a NAT gateway\'s EIP once, attributed to the NAT gateway', async () => {
+    const nat = (await discover()).records.filter((r) => r.publicIp === '18.130.0.4');
+    expect(nat).toHaveLength(1);
+    // In use, though its service-managed ENI reports no attachment: calling it
+    // idle would tell someone to release their NAT gateway's address.
+    expect(nat[0]).toMatchObject({ kind: 'eip', status: 'in_use', attachedTo: { type: 'NAT Gateway', id: 'nat-0123456789abcdef0' } });
+  });
+
+  it('marks a BYOIP EIP, which costs nothing', async () => {
+    const discovery = await discover();
+    expect(find(discovery.records, '198.51.100.7')).toMatchObject({ byoip: true, priceKey: 'aws:byoip' });
+    const section = buildPublicIpSection(discovery, { priceBook: createPriceBook() });
+    expect(section.records.find((r) => r.publicIp === '198.51.100.7')?.monthlyCostUsd).toBe(0);
+  });
+
+  it('reports auto-assign subnets with their attached auto-assigned count and default-VPC flag', async () => {
+    const { autoAssignSubnets } = await discover();
+    expect(autoAssignSubnets).toEqual([
+      expect.objectContaining({ subnetId: 'subnet-default', defaultVpc: true, autoAssignedCount: 1 }),
+      expect.objectContaining({ subnetId: 'subnet-public', defaultVpc: false, autoAssignedCount: 0, tags: { Name: 'public' } }),
+    ]);
+  });
+
+  it('asks only about the instances an address points at', async () => {
+    await discover();
+    const asked = ec2.commandCalls(DescribeInstancesCommand).flatMap((c) => c.args[0].input.InstanceIds ?? []);
+    expect(asked.sort()).toEqual(['i-auto', 'i-running', 'i-stopped']);
+  });
+
+  it('costs it: ten charged addresses at $3.65, BYOIP free', async () => {
+    const section = buildPublicIpSection(await discover(), { priceBook: createPriceBook() });
+    expect(section.summary).toMatchObject({ totalAddresses: 11, totalMonthlyUsd: 36.5, idleAddresses: 3, idleMonthlyUsd: 7.3 });
+    expect(section.summary.byOwner).toMatchObject({ payments: { addresses: 1, monthlyUsd: 3.65 }, data: { addresses: 1 }, web: { addresses: 2 } });
+  });
+
+  it('turns a denied region into a warning and carries on with the others', async () => {
+    stubLondon();
+    const denied = Object.assign(new Error('You are not authorized to perform this operation.'), { name: 'UnauthorizedOperation' });
+    ec2.on(DescribeAddressesCommand).callsFake(async (_input, getClient) => {
+      const region = await (getClient() as EC2Client).config.region();
+      if (region === 'ap-east-1') throw denied;
+      return { Addresses: LONDON.addresses };
+    });
+    const result = await discoverAwsPublicIps({ regions: ['eu-west-2', 'ap-east-1'] });
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toMatch(/^aws ap-east-1: Access denied\. This command needs read-only ec2:DescribeAddresses/);
+    expect(result.records.length).toBe(11);
+  });
+
+  it('stops, once, on credentials that do not work', async () => {
+    stubLondon();
+    ec2.on(DescribeAddressesCommand).rejects(Object.assign(new Error('Could not load credentials from any providers'), { name: 'CredentialsProviderError' }));
+    await expect(discoverAwsPublicIps({ regions: ['eu-west-2', 'us-east-1'] })).rejects.toThrow(AwsScanError);
+  });
+
+  it('enumerates regions when none are given', async () => {
+    stubLondon();
+    ec2.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-west-2' }, { RegionName: 'us-east-1' }] });
+    const result = await discoverAwsPublicIps({});
+    expect(new Set(result.records.map((r) => r.region))).toEqual(new Set(['eu-west-2', 'us-east-1']));
+  });
+
+  it('makes no call but Describe*', async () => {
+    await discover();
+    const names = ec2.calls().map((c) => (c.args[0] as { constructor: { name: string } }).constructor.name);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names.every((n) => /^Describe[A-Za-z]+Command$/.test(n))).toBe(true);
+  });
+});
