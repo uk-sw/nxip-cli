@@ -9,7 +9,7 @@ export class AzureScanError extends Error {}
  * "resourceGroup/name", which is unique within a subscription and is what a
  * person would actually call the thing.
  */
-function shortId(resourceId: string | undefined, fallback: string): string {
+export function shortId(resourceId: string | undefined, fallback: string): string {
   if (!resourceId) return fallback;
   const match = /\/resourceGroups\/([^/]+)\//i.exec(resourceId);
   const group = match?.[1];
@@ -120,7 +120,7 @@ export async function discoverAzure(options: {
   };
 }
 
-async function listSubscriptions(credential: unknown, fallback: string[]): Promise<string[]> {
+export async function listSubscriptions(credential: unknown, fallback: string[]): Promise<string[]> {
   try {
     const { SubscriptionClient } = await import('@azure/arm-resources-subscriptions');
     // The credential type is structural here; the SDK only needs getToken.
@@ -140,8 +140,12 @@ async function listSubscriptions(credential: unknown, fallback: string[]): Promi
   }
 }
 
-/** Turns SDK errors into something a person can act on. */
-function describeAzureFailure(error: unknown): string {
+/**
+ * Turns SDK errors into something a person can act on. `resource` names
+ * what the calling scan reads, so the public IP discovery's access-denied
+ * message names public IPs rather than virtual networks.
+ */
+export function describeAzureFailure(error: unknown, resource = 'Microsoft.Network/virtualNetworks'): string {
   const name = error instanceof Error ? error.name : '';
   const message = error instanceof Error ? error.message : String(error);
   const combined = `${name} ${message}`;
@@ -150,7 +154,7 @@ function describeAzureFailure(error: unknown): string {
     return 'No Azure credentials found. Sign in with `az login`, or set AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_CLIENT_SECRET.';
   }
   if (/AuthorizationFailed|does not have authorization|Forbidden/i.test(combined)) {
-    return 'Access denied. This command needs read access to Microsoft.Network/virtualNetworks, which the built-in Reader role covers.';
+    return `Access denied. This command needs read access to ${resource}, which the built-in Reader role covers.`;
   }
   if (/ExpiredAuthenticationToken|InvalidAuthenticationToken/i.test(combined)) {
     return 'Azure rejected the credentials. They may have expired - try `az login` again.';
