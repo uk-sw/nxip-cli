@@ -1,0 +1,25 @@
+Public IPv4 addresses
+  AWS       4 addresses   GBP 11.68/mo
+  Azure    17 addresses   GBP 58.98/mo
+  Total    21 addresses   GBP 70.66/mo   (GBP 847.97/yr)
+  List-price estimates, not your bill. AWS $0.005/IP-hour, checked 2026-12-04; Azure prices from 2026-01-01 (bundled table).
+
+Waste
+  Idle addresses                2     GBP 5.84/mo
+  Attached to stopped VMs       1     GBP 2.92/mo
+  Under-used prefixes           1    GBP 49.06/mo
+
+Top savings
+  1. big                      uksouth        prefix 6.3% used       GBP 49.06/mo  owner: networks
+  2. spare                    uksouth        idle                   GBP 2.92/mo  owner: untagged
+  3. eipalloc-0a1             eu-west-2      idle                   GBP 2.92/mo  owner: payments
+  4. eipalloc-0b2             eu-west-2      on stopped resource    GBP 2.92/mo  owner: data
+
+Risky settings
+  ⚠ 2 subnets auto-assign public IPs (1 in a default VPC)
+
+Not read
+  aws ap-east-1: Access denied.
+
+Full report: npx nxip-cli public-ips aws --format markdown --output public-ips.md
+Prevent this in PRs: https://nx-ip.com/docs/terraform-pr-reviews
