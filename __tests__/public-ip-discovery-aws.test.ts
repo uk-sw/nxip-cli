@@ -195,6 +195,19 @@ describe('AWS public IP discovery', () => {
     expect(autoAssignSubnets.find((s) => s.subnetId === 'subnet-default')?.autoAssignedCount).toBe(1);
   });
 
+  it('does not count an Amazon-owned address on an unattached ordinary interface', async () => {
+    stubLondon();
+    // Not a service interface, and attached to no instance: the subnet
+    // setting gave no instance this address.
+    const detached = {
+      NetworkInterfaceId: 'eni-detached', OwnerId: ACCOUNT, InterfaceType: 'interface', VpcId: 'vpc-default', SubnetId: 'subnet-default',
+      Association: { PublicIp: '3.8.0.60', IpOwnerId: 'amazon' },
+    } as NetworkInterface;
+    ec2.on(DescribeNetworkInterfacesCommand, { NextToken: 'page2', MaxResults: 1000 }).resolves({ NetworkInterfaces: [...LONDON.interfaces.slice(4), detached] });
+    const { autoAssignSubnets } = await discoverAwsPublicIps({ regions: ['eu-west-2'] });
+    expect(autoAssignSubnets.find((s) => s.subnetId === 'subnet-default')?.autoAssignedCount).toBe(1);
+  });
+
   it('asks only about the instances an address points at', async () => {
     await discover();
     const asked = ec2.commandCalls(DescribeInstancesCommand).flatMap((c) => c.args[0].input.Filters?.find((f) => f.Name === 'instance-id')?.Values ?? []);
@@ -257,6 +270,18 @@ describe('AWS public IP discovery', () => {
     const { records, warnings } = await discoverAwsPublicIps({ regions: ['eu-west-2'] });
     expect(records.find((r) => r.publicIp === '18.130.0.2')?.status).toBe('attached_to_stopped');
     expect(warnings).toEqual([]);
+  });
+
+  it('follows NextToken on the filtered instance read', async () => {
+    stubLondon();
+    // A filtered DescribeInstances can page; the stopped instance is on page two.
+    ec2.on(DescribeInstancesCommand).callsFake(async (input: { NextToken?: string }) =>
+      input.NextToken === 'instances-page2'
+        ? { Reservations: [{ Instances: [{ InstanceId: 'i-stopped', State: { Name: 'stopped' } }] }] }
+        : { Reservations: [{ Instances: [{ InstanceId: 'i-running', State: { Name: 'running' } }] }], NextToken: 'instances-page2' }
+    );
+    const { records } = await discoverAwsPublicIps({ regions: ['eu-west-2'] });
+    expect(records.find((r) => r.publicIp === '18.130.0.2')?.status).toBe('attached_to_stopped');
   });
 
   it('a failed instance batch does not abandon the batches after it', async () => {
