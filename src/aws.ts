@@ -46,38 +46,7 @@ export async function discoverAws(options: {
   }
 
   const seedRegion = options.regions?.[0] ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? 'us-east-1';
-
-  // Every region by default, which matches Azure's default of every
-  // subscription. Scanning one region by default made the tool answer "no
-  // overlapping address space found" after looking at a fraction of an
-  // estate: a false clean on the single question it exists to answer, and
-  // cross-region collisions are invisible by construction.
-  //
-  // --all-regions is now the default rather than a flag. It is still
-  // accepted, so existing scripts and docs keep working.
-  let regions = options.regions ?? [];
-  if (regions.length === 0) {
-    const client = new EC2Client({ region: seedRegion });
-    try {
-      const response = await client.send(new DescribeRegionsCommand({}));
-      regions = (response.Regions ?? []).map((r) => r.RegionName).filter((r): r is string => Boolean(r)).sort();
-    } catch (error) {
-      // Missing or rejected credentials are not a permissions problem, and
-      // narrowing to one region only reaches the same failure a step later
-      // while advising a fix (grant ec2:DescribeRegions) that would not have
-      // helped. Say the one true thing instead.
-      if (isCredentialsFailure(error)) {
-        throw new AwsScanError(describeAwsFailure(error));
-      }
-      // Enumerating needs ec2:DescribeRegions, which a tightly-scoped
-      // identity predating this change may not have. Falling back to one
-      // region beats failing outright, but it is said out loud rather than
-      // silently narrowing the scan and reporting a clean result.
-      console.error(`Could not list regions (${describeAwsFailure(error)}).`);
-      console.error(`Scanning ${seedRegion} only. Grant ec2:DescribeRegions, or pass --region a,b,c.`);
-      regions = [seedRegion];
-    }
-  }
+  const regions = await resolveAwsRegions({ EC2Client, DescribeRegionsCommand }, seedRegion, options.regions);
 
   const networks: DiscoveredNetwork[] = [];
   const subnets: DiscoveredSubnet[] = [];
@@ -137,12 +106,60 @@ export async function discoverAws(options: {
 }
 
 /**
+ * Which regions to read. Shared with the public IP discovery
+ * (src/public-ip/discovery/aws.ts) so both scans cover the same estate and
+ * fall back the same way when ec2:DescribeRegions is denied.
+ */
+export async function resolveAwsRegions(
+  sdk: {
+    EC2Client: typeof import('@aws-sdk/client-ec2').EC2Client;
+    DescribeRegionsCommand: typeof import('@aws-sdk/client-ec2').DescribeRegionsCommand;
+  },
+  seedRegion: string,
+  requested: string[] | undefined
+): Promise<string[]> {
+  const { EC2Client, DescribeRegionsCommand } = sdk;
+  // Every region by default, which matches Azure's default of every
+  // subscription. Scanning one region by default made the tool answer "no
+  // overlapping address space found" after looking at a fraction of an
+  // estate: a false clean on the single question it exists to answer, and
+  // cross-region collisions are invisible by construction.
+  //
+  // --all-regions is now the default rather than a flag. It is still
+  // accepted, so existing scripts and docs keep working.
+  let regions = requested ?? [];
+  if (regions.length === 0) {
+    const client = new EC2Client({ region: seedRegion });
+    try {
+      const response = await client.send(new DescribeRegionsCommand({}));
+      regions = (response.Regions ?? []).map((r) => r.RegionName).filter((r): r is string => Boolean(r)).sort();
+    } catch (error) {
+      // Missing or rejected credentials are not a permissions problem, and
+      // narrowing to one region only reaches the same failure a step later
+      // while advising a fix (grant ec2:DescribeRegions) that would not have
+      // helped. Say the one true thing instead.
+      if (isCredentialsFailure(error)) {
+        throw new AwsScanError(describeAwsFailure(error));
+      }
+      // Enumerating needs ec2:DescribeRegions, which a tightly-scoped
+      // identity predating this change may not have. Falling back to one
+      // region beats failing outright, but it is said out loud rather than
+      // silently narrowing the scan and reporting a clean result.
+      console.error(`Could not list regions (${describeAwsFailure(error)}).`);
+      console.error(`Scanning ${seedRegion} only. Grant ec2:DescribeRegions, or pass --region a,b,c.`);
+      regions = [seedRegion];
+    }
+  }
+  return regions;
+}
+
+/**
  * Best-effort. The scan is still useful without knowing the account id, so
  * a failure here degrades to null rather than aborting - and it means the
  * command works even for a caller whose policy allows ec2:Describe* but not
  * sts:GetCallerIdentity.
  */
-async function resolveAccountId(region: string): Promise<string | null> {
+export async function resolveAccountId(region: string): Promise<string | null> {
   try {
     const { STSClient, GetCallerIdentityCommand } = await import('@aws-sdk/client-sts');
     const client = new STSClient({ region });
@@ -158,7 +175,7 @@ async function resolveAccountId(region: string): Promise<string | null> {
  * as opposed to a valid identity lacking one permission. The two want
  * opposite responses: stop, versus carry on with less.
  */
-function isCredentialsFailure(error: unknown): boolean {
+export function isCredentialsFailure(error: unknown): boolean {
   const name = error instanceof Error ? error.name : '';
   const message = error instanceof Error ? error.message : String(error);
   return /CredentialsProviderError|Could not load credentials|AuthFailure|ExpiredToken|InvalidClientTokenId/i.test(
@@ -166,8 +183,15 @@ function isCredentialsFailure(error: unknown): boolean {
   );
 }
 
-/** Turns SDK errors into something a person can act on. */
-function describeAwsFailure(error: unknown): string {
+/**
+ * Turns SDK errors into something a person can act on. `permissions` names
+ * what the calling scan needs, so an access-denied message from the public
+ * IP discovery does not tell someone to grant the VPC scan's permissions.
+ */
+export function describeAwsFailure(
+  error: unknown,
+  permissions = 'read-only ec2:DescribeVpcs and ec2:DescribeSubnets'
+): string {
   const name = error instanceof Error ? error.name : '';
   const message = error instanceof Error ? error.message : String(error);
 
@@ -175,7 +199,7 @@ function describeAwsFailure(error: unknown): string {
     return 'No AWS credentials found. Configure them the same way you would for the AWS CLI (AWS_PROFILE, environment variables, or `aws sso login`).';
   }
   if (/UnauthorizedOperation|AccessDenied/i.test(name + message)) {
-    return 'Access denied. This command needs read-only ec2:DescribeVpcs and ec2:DescribeSubnets.';
+    return `Access denied. This command needs ${permissions}.`;
   }
   if (/AuthFailure|ExpiredToken|InvalidClientTokenId/i.test(name + message)) {
     return 'AWS rejected the credentials. They may have expired - try `aws sso login` or refresh your session.';

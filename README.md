@@ -83,8 +83,11 @@ Or run it without installing:
 npx nxip-cli scan aws
 ```
 
-`scan` and `scaffold` need no nxip account. `plan`, `apply`, `mcp` and `agent`
-need an API key, free at [nx-ip.com](https://nx-ip.com/signup).
+`scan`, `public-ips` and `scaffold` need no nxip account. `plan`, `apply`,
+`mcp` and `agent` need an API key, free at [nx-ip.com](https://nx-ip.com/signup).
+
+To see what your public IPv4 addresses cost, and which are idle, see
+[Public IPv4 cost](#public-ipv4-cost-nxip-public-ips).
 
 For on-premises networks there is a container, `ghcr.io/uk-sw/nxip-agent`,
 which is this CLI with Cisco devices as a source. See
@@ -132,8 +135,13 @@ Provider flags:
 
 | Cloud | Flags | Permissions | Credentials |
 |---|---|---|---|
-| `aws` | `--region NAME,...`, `--all-regions`, `--profile NAME` | read-only `ec2:DescribeVpcs`, `ec2:DescribeSubnets` | the standard AWS chain: environment, named profile, SSO, instance role |
-| `azure` | `--subscription ID,...`, `--all-subscriptions` | read access to `Microsoft.Network/virtualNetworks`, which the built-in **Reader** role covers | `DefaultAzureCredential`: `az login`, environment variables, managed or workload identity |
+| `aws` | `--region NAME,...`, `--all-regions`, `--profile NAME` | read-only `ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeRegions`; for the public IP summary also `ec2:DescribeAddresses`, `ec2:DescribeNetworkInterfaces`, `ec2:DescribeInstances` | the standard AWS chain: environment, named profile, SSO, instance role |
+| `azure` | `--subscription ID,...`, `--all-subscriptions` | the built-in **Reader** role, which covers virtual networks and, for the public IP summary, public IPs, prefixes, network interfaces and VM power state | `DefaultAzureCredential`: `az login`, environment variables, managed or workload identity |
+
+`scan aws` and `scan azure` also print a [public IP summary](#public-ipv4-cost-nxip-public-ips)
+after the collision report, and `--json` carries it as `publicIps`. If your
+policy cannot grow by the extra permissions, pass `--no-public-ips` and the
+scan reads exactly what it read before.
 
 Both use whatever credentials you already have rather than asking you to
 mint something new. With no `--subscription`, Azure enumerates every
@@ -337,6 +345,129 @@ expected-overlap problem. Worth doing properly rather than approximating.
 The scan reads VPCs and subnets, not what is running inside them. It can
 tell you a `/16` is 3% carved; it cannot yet tell you the carved 3% is
 itself mostly idle.
+
+## Public IPv4 cost (`nxip public-ips`)
+
+Every public IPv4 address costs money. On AWS, since February 2024, each one
+is charged at $0.005 an hour whether it is in use or idle, Elastic or
+auto-assigned: about $3.65 a month, $43.80 a year. On Azure, a static
+address is charged whether or not anything is running behind it, and a
+public IP prefix is charged for every address in it from the moment it
+exists. Subnets with auto-assign turned on (every default VPC) hand them
+out without anyone deciding to.
+
+```bash
+nxip public-ips aws azure                                   # summary in the terminal
+nxip public-ips aws azure --format markdown -o public-ips.md   # a report to share
+nxip public-ips aws --format json                           # the full section, for piping
+nxip public-ips aws azure --fail-on-idle                    # exit 2 on any idle address, for CI
+```
+
+```
+Public IPv4 addresses
+  AWS       4 addresses   $14.60/mo
+  Azure    17 addresses   $73.73/mo
+  Total    21 addresses   $88.33/mo   ($1,059.96/yr)
+  List-price estimates, not your bill. AWS $0.005/IP-hour, checked 2026-12-04; Azure prices from 2026-12-04 (bundled table).
+
+Waste
+  Idle addresses                2     $7.30/mo
+  Attached to stopped VMs       1     $3.65/mo
+  Under-used prefixes           1    $61.32/mo
+
+Top savings
+  1. big                      uksouth        prefix 6.3% used       $61.32/mo  owner: networks
+  2. eipalloc-0a1             eu-west-2      idle                   $3.65/mo  owner: payments
+
+Risky settings
+  ⚠ 2 subnets auto-assign public IPs (1 in a default VPC)
+```
+
+It reads every address in every enabled AWS region and every Azure
+subscription the identity can see, and says which are **idle** (attached to
+nothing), **attached to a stopped instance or deallocated VM** (still
+charged, doing nothing), and which Azure prefixes are **under half used**.
+Owners come from tags: the first of `owner`, `Owner`, `team`, `Team`,
+`cost-center`, `CostCenter` that is set, or your own list with
+`--owner-tags`. On AWS an address with no owner tag of its own takes its
+instance's. Untagged addresses are grouped as `untagged`.
+
+Like `scan`, it is read-only and needs no nxip account. A region or
+subscription that refuses is listed under "Not read" and the rest is still
+reported.
+
+| Flag | What it does |
+|---|---|
+| `--format table\|json\|markdown` | `table` (the default) is the summary above. `json` is the whole section: every address, prefix and finding. `markdown` is a report you can paste into a ticket |
+| `-o, --output FILE` | write the report to a file instead of stdout |
+| `--fail-on-idle` | exit 2 if any address is idle. Distinct from exit 1, which means an error, so CI can tell the two apart. If something else already set exit 1, that stands |
+| `--refresh-prices` | fetch current Azure list prices from the public [Azure Retail Prices API](https://prices.azure.com/api/retail/prices) instead of the bundled table. It sends nothing about you or your estate; if it fails, the bundled table is used and the report says so |
+| `--currency CODE` | show money in another currency, at a rate you supply in `nxip.pricing.yaml` (there is no exchange-rate lookup). JSON is always USD, as its field names say |
+| `--owner-tags a,b,c` | the tag keys that name an owner, in order |
+| `--region`, `--profile`, `--subscription` | as for `scan` |
+
+On `scan`, the same summary appears after the collision report.
+`--fail-on-idle`, `--refresh-prices`, `--currency` and `--owner-tags` work
+there too; `--no-public-ips` turns it off. It is never added to an
+`--emit-manifest` manifest, which stays exactly what `plan` and `apply`
+read, and it is left out under `--redact`, which does not cover addresses
+or owner tags yet.
+
+### The figures are list-price estimates
+
+They are what the published list prices say these addresses cost, not your
+bill. Savings plans, enterprise agreements, credits and the AWS free tier
+are not applied. The AWS rate is the one published at
+[aws.amazon.com/vpc/pricing](https://aws.amazon.com/vpc/pricing/), and the
+report prints the date it was last checked. Azure prices vary by SKU, tier
+and region; the bundled table is generated from the Azure Retail Prices
+API (`npm run prices:azure`, never typed in by hand) and the report prints
+the date it was fetched.
+
+BYOIP addresses are not charged on either cloud and are shown at $0. On
+Azure an address allocated from a public IP prefix is shown at $0 because
+the prefix is charged for its whole block; counting both would count it
+twice. IPv6 addresses are left out: Azure does not charge for them, and
+AWS's charge is for IPv4.
+
+For negotiated rates, put `nxip.pricing.yaml` in the directory you run from:
+
+```yaml
+# USD per IP-hour, by price key. Overrides the list price everywhere.
+prices:
+  aws:ipv4: 0.0045
+  azure:Standard:Static:Regional: 0.004
+  azure:prefix:Regional: 0.005
+# Units of each currency per US dollar, for --currency.
+fxRates:
+  GBP: 0.79
+```
+
+The price keys are `aws:ipv4`, and for Azure
+`azure:<Standard|Basic>:<Static|Dynamic>:<Regional|Global>` for an address
+and `azure:prefix:<Regional|Global>` for a prefix. A key nxip does not
+recognise is refused rather than silently ignored.
+
+### Permissions
+
+AWS, in addition to what `scan` needs: `ec2:DescribeAddresses`,
+`ec2:DescribeNetworkInterfaces` and `ec2:DescribeInstances` (the last only
+for the instances an address is attached to, to see which are stopped).
+`AmazonEC2ReadOnlyAccess` covers all of them. The whole policy is under
+[Credentials](#credentials).
+
+Azure: the built-in **Reader** role on each subscription. It covers public
+IPs, prefixes and network interfaces, and the VM power state read, which
+goes to Resource Manager directly with the same credential.
+
+### Catching new ones in review
+
+The scan shows what is already running. To see what a Terraform change will
+add before it is applied, the nxip PR Action comments on each pull request
+with the public IP cost of the plan:
+[nx-ip.com/docs/terraform-pr-reviews](https://nx-ip.com/docs/terraform-pr-reviews).
+Its rules and prices come from this package (`nxip-cli/public-ip`), so the
+two always agree.
 
 ## Discovering Cisco networks (`nxip scan cisco` and the nxip-agent container)
 
@@ -878,16 +1009,22 @@ secret in a permission-restricted file rather than in every child process's
 environment; and **environment variables** last, if you have no AWS CLI
 installed, since that is a bearer secret with no MFA sitting in your shell.
 
-The whole read-only policy, including what `--all-regions` needs:
+The whole read-only policy, including what `--all-regions` and the public
+IP summary need:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [{
     "Effect": "Allow",
-    "Action": ["ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeRegions"],
+    "Action": [
+      "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeRegions",
+      "ec2:DescribeAddresses", "ec2:DescribeNetworkInterfaces", "ec2:DescribeInstances"
+    ],
     "Resource": "*"
   }]
 }
 ```
+
+Without the last three, pass `--no-public-ips` to `scan`.
 

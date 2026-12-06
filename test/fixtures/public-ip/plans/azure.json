@@ -1,0 +1,116 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.5",
+  "resource_changes": [
+    {
+      "address": "azurerm_public_ip.web",
+      "mode": "managed",
+      "type": "azurerm_public_ip",
+      "name": "web",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "web-pip", "location": "UK South", "allocation_method": "Static", "sku": "Standard", "sku_tier": "Regional", "ip_version": "IPv4", "public_ip_prefix_id": null },
+        "after_unknown": { "id": true, "ip_address": true }
+      }
+    },
+    {
+      "address": "azurerm_public_ip.global",
+      "mode": "managed",
+      "type": "azurerm_public_ip",
+      "name": "global",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "global-pip", "location": "eastus2", "allocation_method": "Static", "sku": "Standard", "sku_tier": "Global", "ip_version": "IPv4", "public_ip_prefix_id": null },
+        "after_unknown": { "id": true, "ip_address": true }
+      }
+    },
+    {
+      "address": "azurerm_public_ip_prefix.outbound",
+      "mode": "managed",
+      "type": "azurerm_public_ip_prefix",
+      "name": "outbound",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "outbound", "location": "uksouth", "prefix_length": 30, "ip_version": "IPv4", "sku": "Standard", "sku_tier": "Regional", "custom_ip_prefix_id": null },
+        "after_unknown": { "id": true, "ip_prefix": true }
+      }
+    },
+    {
+      "address": "module.egress.azurerm_public_ip.from_prefix[0]",
+      "module_address": "module.egress",
+      "mode": "managed",
+      "type": "azurerm_public_ip",
+      "name": "from_prefix",
+      "index": 0,
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "egress-0", "location": "uksouth", "allocation_method": "Static", "sku": "Standard", "sku_tier": "Regional", "ip_version": "IPv4" },
+        "after_unknown": { "id": true, "ip_address": true, "public_ip_prefix_id": true }
+      }
+    },
+    {
+      "address": "azurerm_public_ip.legacy",
+      "mode": "managed",
+      "type": "azurerm_public_ip",
+      "name": "legacy",
+      "change": {
+        "actions": ["delete"],
+        "before": { "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/publicIPAddresses/legacy", "location": "westeurope", "allocation_method": "Dynamic", "sku": "Basic", "sku_tier": "Regional", "ip_version": "IPv4", "public_ip_prefix_id": null },
+        "after": null,
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "azurerm_public_ip.v6",
+      "mode": "managed",
+      "type": "azurerm_public_ip",
+      "name": "v6",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "v6", "location": "uksouth", "allocation_method": "Static", "sku": "Standard", "ip_version": "IPv6" },
+        "after_unknown": { "id": true }
+      }
+    },
+    {
+      "address": "azurerm_public_ip_prefix.byoip",
+      "mode": "managed",
+      "type": "azurerm_public_ip_prefix",
+      "name": "byoip",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "byoip", "location": "uksouth", "prefix_length": 29, "ip_version": "IPv4", "sku_tier": "Regional", "custom_ip_prefix_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/customIPPrefixes/ours" },
+        "after_unknown": { "id": true }
+      }
+    },
+    {
+      "address": "azurerm_nat_gateway.main",
+      "mode": "managed",
+      "type": "azurerm_nat_gateway",
+      "name": "main",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "nat", "location": "uksouth", "sku_name": "Standard" },
+        "after_unknown": { "id": true }
+      }
+    },
+    {
+      "address": "azurerm_lb.front",
+      "mode": "managed",
+      "type": "azurerm_lb",
+      "name": "front",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "name": "front", "location": "uksouth", "sku": "Standard" },
+        "after_unknown": { "id": true, "frontend_ip_configuration": true }
+      }
+    }
+  ]
+}

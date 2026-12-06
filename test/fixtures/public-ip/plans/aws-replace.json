@@ -1,0 +1,70 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.5",
+  "resource_changes": [
+    {
+      "address": "aws_instance.app",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "app",
+      "change": {
+        "actions": ["delete", "create"],
+        "before": {
+          "id": "i-0aaa",
+          "ami": "ami-0123456789abcdef0",
+          "instance_type": "t3.micro",
+          "associate_public_ip_address": true,
+          "public_ip": "198.51.100.5",
+          "subnet_id": "subnet-0existing"
+        },
+        "after": {
+          "ami": "ami-0fedcba9876543210",
+          "instance_type": "t3.micro",
+          "subnet_id": "subnet-0existing"
+        },
+        "after_unknown": { "id": true, "associate_public_ip_address": true, "public_ip": true },
+        "before_sensitive": {},
+        "after_sensitive": {}
+      },
+      "action_reason": "replace_because_cannot_update"
+    },
+    {
+      "address": "aws_instance.worker",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "worker",
+      "change": {
+        "actions": ["create", "delete"],
+        "before": {
+          "id": "i-0bbb",
+          "ami": "ami-0123456789abcdef0",
+          "instance_type": "t3.micro",
+          "associate_public_ip_address": false,
+          "public_ip": "",
+          "subnet_id": "subnet-0private"
+        },
+        "after": {
+          "ami": "ami-0fedcba9876543210",
+          "instance_type": "t3.micro",
+          "subnet_id": "subnet-0private"
+        },
+        "after_unknown": { "id": true, "associate_public_ip_address": true, "public_ip": true },
+        "before_sensitive": {},
+        "after_sensitive": {}
+      },
+      "action_reason": "replace_because_cannot_update"
+    },
+    {
+      "address": "aws_eip.new",
+      "mode": "managed",
+      "type": "aws_eip",
+      "name": "new",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "domain": "vpc" },
+        "after_unknown": { "id": true, "public_ip": true, "public_ipv4_pool": true }
+      }
+    }
+  ]
+}
