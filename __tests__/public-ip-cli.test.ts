@@ -186,6 +186,21 @@ describe('public IP commands', () => {
     expect(stdout).toContain('vpc-1');
   });
 
+  it('scan with a malformed nxip.pricing.yaml still scans, and skips only the public IP summary', async () => {
+    writeFileSync(join(process.cwd(), 'nxip.pricing.yaml'), 'prices:\n  not-a-key: 1\n');
+    expect(await run(['scan', 'aws'])).toBe(0);
+    expect(stdout).toContain('vpc-1');
+    expect(stdout).not.toContain('Public IPv4 addresses');
+    expect(state.publicIpCalls).toBe(0);
+    expect(stderr).toContain('Public IP summary skipped: Invalid nxip.pricing.yaml');
+  });
+
+  it('scan with a --currency that has no rate still scans, and skips only the public IP summary', async () => {
+    expect(await run(['scan', 'aws', '--currency', 'GBP'])).toBe(0);
+    expect(stdout).toContain('vpc-1');
+    expect(stderr).toContain('Public IP summary skipped: --currency GBP needs a rate');
+  });
+
   it('scan --fail-on-idle exits 2', async () => {
     expect(await run(['scan', 'aws', '--fail-on-idle'])).toBe(2);
   });

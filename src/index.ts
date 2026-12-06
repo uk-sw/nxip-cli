@@ -326,17 +326,16 @@ function loadKnownHostsForScan(path: string | undefined): KnownHostEntry[] {
 
 /**
  * Prices and display currency for a public IP run: nxip.pricing.yaml from
- * the working directory, and --currency checked against its rates. Null,
- * with the reason printed and exit 1 set, when either is unusable. Called
+ * the working directory, and --currency checked against its rates. Called
  * before any cloud is read, so the mistake costs a second, not a scan.
+ * What a problem means is the caller's: public-ips fails on it, scan skips
+ * only its public IP summary.
  */
-function loadPublicIpPricing(args: ParsedArgs): { override: PricingOverride; currency: DisplayCurrency } | null {
+function loadPublicIpPricing(args: ParsedArgs): { override: PricingOverride; currency: DisplayCurrency } | { problem: string } {
   try {
     return loadPricingOptions({ currency: args.currency });
   } catch (error) {
-    console.error(error instanceof PricingOverrideError ? error.message : `Could not read nxip.pricing.yaml: ${error instanceof Error ? error.message : String(error)}`);
-    process.exitCode = 1;
-    return null;
+    return { problem: error instanceof PricingOverrideError ? error.message : `Could not read nxip.pricing.yaml: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
@@ -453,7 +452,11 @@ async function main() {
       return;
     }
     const pricing = loadPublicIpPricing(args);
-    if (!pricing) return;
+    if ('problem' in pricing) {
+      console.error(pricing.problem);
+      process.exitCode = 1;
+      return;
+    }
 
     let section: PublicIpSection;
     try {
@@ -514,8 +517,15 @@ async function main() {
     if (args.publicIps && publicIpClouds.length > 0 && args.redact) {
       console.error('Note: the public IP summary is left out under --redact, which does not cover addresses or owner tags yet. Pass --no-public-ips to silence this.');
     }
-    const publicIpPricing = wantPublicIps ? loadPublicIpPricing(args) : null;
-    if (wantPublicIps && !publicIpPricing) return;
+    // A pricing problem on scan skips the public IP summary, exactly as a
+    // discovery failure does below: the collision scan, which scan existed
+    // for before any of this, must not start failing because of a pricing
+    // file in the working directory (spec 9.2).
+    const pricingResult = wantPublicIps ? loadPublicIpPricing(args) : null;
+    const publicIpPricing = pricingResult && !('problem' in pricingResult) ? pricingResult : null;
+    if (pricingResult && 'problem' in pricingResult) {
+      console.error(`Public IP summary skipped: ${pricingResult.problem}`);
+    }
 
     // Each provider is scanned separately then merged, so one estate is
     // analysed as a whole. That is where cross-cloud findings come from: no
