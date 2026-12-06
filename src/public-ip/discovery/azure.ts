@@ -17,7 +17,7 @@ import { mapWithConcurrency } from '../../concurrency.js';
 import { getJsonWithRetry } from '../http.js';
 import { PRICE_KEYS, azurePrefixPriceKey, azurePublicIpPriceKey } from '../pricing/index.js';
 import type { PublicIpStatus } from '../types.js';
-import type { DiscoveredPrefix, DiscoveredPublicIp, PublicIpDiscovery } from './types.js';
+import type { AddressScopeRead, DiscoveredPrefix, DiscoveredPublicIp, PublicIpDiscovery } from './types.js';
 
 /** Named in access-denied messages, so the fix is in the sentence. */
 export const AZURE_PUBLIC_IP_RESOURCES =
@@ -70,15 +70,26 @@ export async function discoverAzurePublicIps(options: AzurePublicIpOptions = {})
     throw new AzureScanError('No Azure subscriptions found. Sign in with `az login`, or pass --subscription <id>.');
   }
 
-  const perSubscription = await mapWithConcurrency(subscriptionIds, SUBSCRIPTION_CONCURRENCY, async (subscriptionId) => {
+  const perSubscription = await mapWithConcurrency(subscriptionIds, SUBSCRIPTION_CONCURRENCY, async (subscriptionId): Promise<PublicIpDiscovery & { scopes: AddressScopeRead[] }> => {
     try {
-      return await scanSubscription(subscriptionId, deps.reader(subscriptionId));
+      // A subscription read here is read whole: the NIC and power-state
+      // reads inside can fail, but they cost an address's detail, never the
+      // address, so the scope can still be uploaded.
+      const read = await scanSubscription(subscriptionId, deps.reader(subscriptionId));
+      return { ...read, scopes: [{ cloud: 'azure', scope: subscriptionId, problem: null }] };
     } catch (error) {
       // No working identity will not work for the next subscription either.
       if (isAzureCredentialsFailure(error)) throw new AzureScanError(describeAzureFailure(error, AZURE_PUBLIC_IP_RESOURCES));
       // One subscription refusing (no Reader there, disabled) is that
       // subscription's problem: said, and the scan carries on (spec 4.2).
-      return { records: [], prefixes: [], autoAssignSubnets: [], warnings: [`azure subscription ${subscriptionId}: ${describeAzureFailure(error, AZURE_PUBLIC_IP_RESOURCES)}`] };
+      const reason = describeAzureFailure(error, AZURE_PUBLIC_IP_RESOURCES);
+      return {
+        records: [],
+        prefixes: [],
+        autoAssignSubnets: [],
+        warnings: [`azure subscription ${subscriptionId}: ${reason}`],
+        scopes: [{ cloud: 'azure', scope: subscriptionId, problem: `its public IPs could not be read: ${reason}` }],
+      };
     }
   });
 
@@ -87,6 +98,7 @@ export async function discoverAzurePublicIps(options: AzurePublicIpOptions = {})
     prefixes: perSubscription.flatMap((s) => s.prefixes),
     autoAssignSubnets: [],
     warnings: perSubscription.flatMap((s) => s.warnings),
+    scopes: perSubscription.flatMap((s) => s.scopes),
   };
 }
 

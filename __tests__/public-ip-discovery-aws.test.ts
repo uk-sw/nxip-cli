@@ -234,6 +234,47 @@ describe('AWS public IP discovery', () => {
     expect(result.records.length).toBe(11);
   });
 
+  // The scope an upload may send. An account read in part must say so, or
+  // --upload would mark every address in the unread regions gone.
+  describe('the account as an upload scope', () => {
+    it('is whole when every region was enumerated and read', async () => {
+      stubLondon();
+      ec2.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-west-2' }, { RegionName: 'us-east-1' }] });
+      expect((await discoverAwsPublicIps({})).scopes).toEqual([{ cloud: 'aws', scope: ACCOUNT, problem: null }]);
+    });
+
+    it('is not whole when a region could not be read, and names it', async () => {
+      stubLondon();
+      ec2.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-west-2' }, { RegionName: 'ap-east-1' }] });
+      ec2.on(DescribeAddressesCommand).callsFake(async (_input, getClient) => {
+        if ((await (getClient() as EC2Client).config.region()) === 'ap-east-1') throw Object.assign(new Error('denied'), { name: 'UnauthorizedOperation' });
+        return { Addresses: LONDON.addresses };
+      });
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope?.problem).toBe('1 region could not be read (ap-east-1)');
+    });
+
+    it('is not whole when the region list fell back to one region', async () => {
+      stubLondon();
+      ec2.on(DescribeRegionsCommand).rejects(Object.assign(new Error('denied'), { name: 'UnauthorizedOperation' }));
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope?.problem).toMatch(/region list could not be read \(ec2:DescribeRegions\), so only us-east-1 was/);
+    });
+
+    it('is not whole when --region narrowed it', async () => {
+      const [scope] = (await discover()).scopes ?? [];
+      expect(scope?.problem).toBe('only the regions passed with --region were read');
+    });
+
+    it('is not whole when the account id is unknown', async () => {
+      stubLondon();
+      ec2.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-west-2' }] });
+      sts.on(GetCallerIdentityCommand).rejects(new Error('denied'));
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope).toMatchObject({ scope: 'unknown', problem: expect.stringContaining('sts:GetCallerIdentity') });
+    });
+  });
+
   it('stops, once, on credentials that do not work', async () => {
     stubLondon();
     ec2.on(DescribeAddressesCommand).rejects(Object.assign(new Error('Could not load credentials from any providers'), { name: 'CredentialsProviderError' }));

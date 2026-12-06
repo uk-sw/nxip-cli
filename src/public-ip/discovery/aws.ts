@@ -59,11 +59,13 @@ export async function discoverAwsPublicIps(options: AwsPublicIpOptions = {}): Pr
   }
 
   const seedRegion = options.regions?.[0] ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? 'us-east-1';
+  let narrowed = false;
   const [regions, account] = await Promise.all([
-    resolveAwsRegions(sdk, seedRegion, options.regions),
+    resolveAwsRegions(sdk, seedRegion, options.regions, () => (narrowed = true)),
     resolveAccountId(seedRegion),
   ]);
 
+  const failedRegions: string[] = [];
   const perRegion = await mapWithConcurrency(regions, REGION_CONCURRENCY, async (region) => {
     try {
       return await scanRegion(sdk, region, account);
@@ -73,6 +75,7 @@ export async function discoverAwsPublicIps(options: AwsPublicIpOptions = {}): Pr
       if (isCredentialsFailure(error)) throw new AwsScanError(describeAwsFailure(error, AWS_PUBLIC_IP_PERMISSIONS));
       // Anything else (an opt-in region, an SCP that denies one region) is
       // that region's problem. Said, and the scan carries on (spec 4.1).
+      failedRegions.push(region);
       return { records: [], prefixes: [], autoAssignSubnets: [], warnings: [`aws ${region}: ${describeAwsFailure(error, AWS_PUBLIC_IP_PERMISSIONS)}`] };
     }
   });
@@ -82,7 +85,22 @@ export async function discoverAwsPublicIps(options: AwsPublicIpOptions = {}): Pr
     prefixes: [],
     autoAssignSubnets: perRegion.flatMap((r) => r.autoAssignSubnets),
     warnings: perRegion.flatMap((r) => r.warnings),
+    scopes: [{ cloud: 'aws', scope: account ?? 'unknown', problem: accountProblem(account, options.regions, narrowed, seedRegion, failedRegions) }],
   };
+}
+
+/**
+ * Why this account cannot be uploaded whole, or null when it can. One
+ * account is one scope, and every region is part of it, so a run that read
+ * some regions and not others has not read the scope.
+ */
+function accountProblem(account: string | null, requested: string[] | undefined, narrowed: boolean, seedRegion: string, failedRegions: string[]): string | null {
+  const problems: string[] = [];
+  if (!account) problems.push('the AWS account id could not be read (sts:GetCallerIdentity)');
+  if (requested && requested.length > 0) problems.push('only the regions passed with --region were read');
+  if (narrowed) problems.push(`the region list could not be read (ec2:DescribeRegions), so only ${seedRegion} was`);
+  if (failedRegions.length > 0) problems.push(`${failedRegions.length} region${failedRegions.length === 1 ? '' : 's'} could not be read (${[...failedRegions].sort().join(', ')})`);
+  return problems.length > 0 ? problems.join('; ') : null;
 }
 
 async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: string, account: string | null): Promise<PublicIpDiscovery> {

@@ -116,7 +116,14 @@ export async function resolveAwsRegions(
     DescribeRegionsCommand: typeof import('@aws-sdk/client-ec2').DescribeRegionsCommand;
   },
   seedRegion: string,
-  requested: string[] | undefined
+  requested: string[] | undefined,
+  /**
+   * Told when the region list could not be read and the scan fell back to
+   * the seed region alone. The public IP discovery needs to know, because
+   * an account read in one region is not the whole account and must not be
+   * uploaded as if it were.
+   */
+  onNarrowed?: () => void
 ): Promise<string[]> {
   const { EC2Client, DescribeRegionsCommand } = sdk;
   // Every region by default, which matches Azure's default of every
@@ -148,6 +155,7 @@ export async function resolveAwsRegions(
       console.error(`Could not list regions (${describeAwsFailure(error)}).`);
       console.error(`Scanning ${seedRegion} only. Grant ec2:DescribeRegions, or pass --region a,b,c.`);
       regions = [seedRegion];
+      onNarrowed?.();
     }
   }
   return regions;
