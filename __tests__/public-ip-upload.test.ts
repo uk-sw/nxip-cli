@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PublicIpRun } from '../src/public-ip/cli.js';
-import { MAX_ITEMS_PER_UPLOAD, executeUpload, planUpload } from '../src/public-ip/upload.js';
+import { ownTagKey } from '../src/public-ip/cli.js';
+import { DEFAULT_OWNER_TAGS } from '../src/public-ip/findings/index.js';
+import { MAX_ITEMS_PER_UPLOAD, MAX_TAGS_PER_ITEM, capTags, executeUpload, planUpload } from '../src/public-ip/upload.js';
 import type { PublicIpPrefixRecord, PublicIpRecord, PublicIpSection } from '../src/public-ip/types.js';
 import type { DnsRecord } from '../src/public-ip/dns/types.js';
 
@@ -34,6 +36,8 @@ function dns(overrides: Partial<DnsRecord>): DnsRecord {
 }
 
 function run(parts: Partial<PublicIpRun> & { records?: PublicIpRecord[]; prefixes?: PublicIpPrefixRecord[] } = {}): PublicIpRun {
+  const ownerTags = parts.ownerTags ?? DEFAULT_OWNER_TAGS;
+  const ownTagKeys = parts.ownTagKeys ?? new Map<string, string[]>();
   const section = {
     records: parts.records ?? [
       address({}),
@@ -50,6 +54,8 @@ function run(parts: Partial<PublicIpRun> & { records?: PublicIpRecord[]; prefixe
   return {
     section,
     addressScopes: parts.addressScopes ?? [{ cloud: 'aws', scope: AWS, problem: null }, { cloud: 'azure', scope: SUB, problem: null }],
+    ownerTags,
+    ownTagKeys,
     dns: parts.dns === undefined
       ? {
           records: [dns({}), dns({ name: 'app.example.com', target: 'lb.elb.amazonaws.com', aliasTarget: 'lb.elb.amazonaws.com', ttl: null }), dns({ provider: 'azure_dns', scope: SUB, zoneId: '/sub/dnszones/example.org', zoneName: 'example.org', name: 'example.org', target: '20.1.0.1' })],
@@ -126,10 +132,57 @@ describe('planUpload', () => {
     ]);
   });
 
+  it('says how many Azure alias record sets were not sent', () => {
+    const plan = planUpload(run({ dns: { records: [], scopes: [{ provider: 'route53', scope: AWS, problem: null }, { provider: 'azure_dns', scope: SUB, problem: null, aliasSetsSkipped: 2 }], warnings: [] } }), { dns: true });
+    expect(plan.notes).toContain(`azure_dns ${SUB}: 2 alias record sets were not sent: they point at an Azure resource, not an address or hostname.`);
+  });
+
+  it(`trims an address with more than ${MAX_TAGS_PER_ITEM} tags (its own plus its instance's), and says so`, () => {
+    const tags: Record<string, string> = { owner: 'web' };
+    for (let i = 0; i < 60; i++) tags[`k${String(i).padStart(2, '0')}`] = 'v';
+    const record = address({ tags });
+    const plan = planUpload(
+      run({ records: [record], prefixes: [], addressScopes: [{ cloud: 'aws', scope: AWS, problem: null }], ownTagKeys: new Map([[ownTagKey(record), ['k59']]]) }),
+      { dns: false }
+    );
+    const upload = plan.uploads[0];
+    const sent = upload?.kind === 'addresses' ? upload.body.addresses[0]?.tags ?? {} : {};
+    expect(Object.keys(sent)).toHaveLength(MAX_TAGS_PER_ITEM);
+    expect(sent.owner).toBe('web');
+    // The address's own tag is kept ahead of the instance's.
+    expect(sent.k59).toBe('v');
+    expect(plan.notes).toEqual([`aws ${AWS}: 1 address had more than 50 tags with its instance's included; 11 tags were left out of the upload (aws: system tags first, owner tags kept).`]);
+  });
+
   it('sends no DNS under --no-dns', () => {
     const plan = planUpload(run(), { dns: false });
     expect(plan.uploads.every((u) => u.kind === 'addresses')).toBe(true);
     expect(plan.refused).toEqual([]);
+  });
+});
+
+describe('capTags', () => {
+  const many = (prefix: string, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${prefix}${String(i).padStart(2, '0')}`, 'v']));
+
+  it('leaves 50 tags or fewer untouched', () => {
+    const tags = many('k', 50);
+    expect(capTags(tags, DEFAULT_OWNER_TAGS)).toEqual({ tags, dropped: 0 });
+  });
+
+  it('drops aws: system tags first, even the address\'s own, and keeps the owner tag', () => {
+    const tags = { ...many('aws:cloudformation:', 5), ...many('k', 46), Team: 'data' };
+    const { tags: kept, dropped } = capTags(tags, DEFAULT_OWNER_TAGS, ['aws:cloudformation:00']);
+    expect(dropped).toBe(2);
+    expect(kept.Team).toBe('data');
+    expect(Object.keys(kept).filter((k) => k.startsWith('aws:'))).toEqual(['aws:cloudformation:00', 'aws:cloudformation:01', 'aws:cloudformation:02']);
+  });
+
+  it('keeps the address\'s own tags ahead of its instance\'s, then by key', () => {
+    const tags = { ...many('instance-', 50), 'z-own': 'v' };
+    const { tags: kept } = capTags(tags, DEFAULT_OWNER_TAGS, ['z-own']);
+    expect(kept['z-own']).toBe('v');
+    expect(kept['instance-49']).toBeUndefined();
+    expect(kept['instance-48']).toBe('v');
   });
 });
 
@@ -184,6 +237,28 @@ describe('executeUpload', () => {
       `  route53 ${AWS}: not uploaded: the API key was refused above`,
       `  azure_dns ${SUB}: not uploaded: the API key was refused above`,
     ]);
+    expect(outcome.failed).toBe(true);
+  });
+
+  it('stops at a 403 as at a 401', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ statusCode: 403, error: 'Forbidden', message: 'This key is read-only' }), { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const outcome = await executeUpload(planUpload(run(), { dns: false }), client);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(outcome.lines).toEqual([
+      `  aws ${AWS}: refused by nxip (HTTP 403): This key is read-only`,
+      `  azure ${SUB}: not uploaded: the API key was refused above`,
+    ]);
+  });
+
+  it('says a request that never answered did not complete, and that re-running is safe', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const outcome = await executeUpload(planUpload(run(), { dns: false }), client);
+    expect(outcome.lines[0]).toBe(`  aws ${AWS}: the request did not complete (fetch failed). Re-running the upload is safe: it replaces the scope whole.`);
+    expect(outcome.lines.join('\n')).not.toContain('refused by nxip');
     expect(outcome.failed).toBe(true);
   });
 

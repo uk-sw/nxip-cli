@@ -8,6 +8,13 @@ import type { PublicIpCloud, PublicIpPrefixRecord, PublicIpRecord } from '../typ
 export type DiscoveredPublicIp = Omit<PublicIpRecord, 'owner' | 'monthlyCostUsd'> & {
   /** Which price applies; see pricing/index.ts. */
   priceKey: string;
+  /**
+   * The tag keys that are the address's own (the Elastic IP's or the
+   * interface's), where `tags` also holds the instance's. Only --upload
+   * needs it, to decide which tags to keep when there are more than the API
+   * takes, so it stays out of the report.
+   */
+  ownTagKeys?: string[];
 };
 
 export type DiscoveredPrefix = Omit<PublicIpPrefixRecord, 'owner' | 'monthlyCostUsd'> & {

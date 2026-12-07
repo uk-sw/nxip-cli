@@ -43,6 +43,8 @@ export interface DnsScopeRead {
   provider: DnsProvider;
   scope: string;
   problem: string | null;
+  /** Azure alias record sets, which carry no address or hostname to send (see azure-dns.ts). */
+  aliasSetsSkipped?: number;
 }
 
 export interface DnsDiscovery {

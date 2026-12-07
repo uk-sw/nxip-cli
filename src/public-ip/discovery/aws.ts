@@ -204,6 +204,7 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
       // Instance tags first, the address's own on top: an Elastic IP is
       // rarely tagged with an owner, the instance it serves usually is.
       tags: { ...tagsFromList(instance?.Tags), ...tagsFromList(address.Tags) },
+      ownTagKeys: Object.keys(tagsFromList(address.Tags)),
       priceKey: byoip ? PRICE_KEYS.awsByoip : PRICE_KEYS.awsIpv4,
     });
   }
@@ -237,6 +238,7 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
         status: instanceStopped(instance) ? 'attached_to_stopped' : 'in_use',
         byoip: false,
         tags: { ...tagsFromList(instance?.Tags), ...tagsFromList(ni.TagSet) },
+        ownTagKeys: Object.keys(tagsFromList(ni.TagSet)),
         priceKey: PRICE_KEYS.awsIpv4,
       });
     }

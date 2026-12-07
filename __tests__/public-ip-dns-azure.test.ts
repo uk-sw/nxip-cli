@@ -48,7 +48,8 @@ describe('Azure DNS discovery', () => {
   it('reads A, AAAA and CNAME record sets of public zones, one record per value', async () => {
     const { records, scopes, warnings } = await discover(reader());
     expect(warnings).toEqual([]);
-    expect(scopes).toEqual([{ provider: 'azure_dns', scope: SUB, problem: null }]);
+    // The alias record set is not a record, and is counted so the upload can say so.
+    expect(scopes).toEqual([{ provider: 'azure_dns', scope: SUB, problem: null, aliasSetsSkipped: 1 }]);
     expect(records).toEqual([
       { provider: 'azure_dns', scope: SUB, zoneId: ZONE_ID, zoneName: 'example.com', name: 'example.com', type: 'A', target: '20.0.0.1', aliasTarget: null, ttl: 3600 },
       { provider: 'azure_dns', scope: SUB, zoneId: ZONE_ID, zoneName: 'example.com', name: 'example.com', type: 'A', target: '20.0.0.2', aliasTarget: null, ttl: 3600 },

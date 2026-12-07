@@ -105,6 +105,7 @@ async function readSubscription(subscriptionId: string, reader: AzureDnsReader):
   const records: DnsRecord[] = [];
   const warnings: string[] = [];
   let failedZones = 0;
+  let aliasSetsSkipped = 0;
   for (const zone of zones) {
     const zoneName = normalizeHostname(zone.name ?? '');
     const resourceGroup = /\/resourceGroups\/([^/]+)\//i.exec(zone.id ?? '')?.[1];
@@ -116,7 +117,9 @@ async function readSubscription(subscriptionId: string, reader: AzureDnsReader):
     try {
       for (const type of DNS_RECORD_TYPES) {
         for (const set of await collect(reader.recordSets(resourceGroup, zone.name as string, type))) {
-          records.push(...recordsFromAzureSet(set, type, { scope: subscriptionId, zoneId: zone.id, zoneName }));
+          const fromSet = recordsFromAzureSet(set, type, { scope: subscriptionId, zoneId: zone.id, zoneName });
+          if (fromSet.length === 0 && set.targetResource?.id) aliasSetsSkipped++;
+          records.push(...fromSet);
         }
       }
     } catch (error) {
@@ -132,7 +135,7 @@ async function readSubscription(subscriptionId: string, reader: AzureDnsReader):
 
   return {
     records: dedupeDnsRecords(records),
-    scopes: [{ provider: 'azure_dns', scope: subscriptionId, problem: failedZones > 0 ? `${failedZones} DNS zone${failedZones === 1 ? '' : 's'} could not be read` : null }],
+    scopes: [{ provider: 'azure_dns', scope: subscriptionId, problem: failedZones > 0 ? `${failedZones} DNS zone${failedZones === 1 ? '' : 's'} could not be read` : null, aliasSetsSkipped }],
     warnings,
   };
 }

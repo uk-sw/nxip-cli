@@ -141,6 +141,15 @@ describe('AWS public IP discovery', () => {
     });
   });
 
+  it('records which tags are the address\'s own, apart from the instance\'s, and keeps that out of the report', async () => {
+    const discovery = await discover();
+    expect(find(discovery.records, '18.130.0.1')?.ownTagKeys).toEqual(['owner']);
+    // On a stopped instance whose tags it carries, but with none of its own.
+    expect(find(discovery.records, '18.130.0.2')?.ownTagKeys).toEqual([]);
+    const section = buildPublicIpSection(discovery, { priceBook: createPriceBook() });
+    expect(JSON.stringify(section)).not.toContain('ownTagKeys');
+  });
+
   it('keeps the EIP identity for an address both listings see', async () => {
     expect(find((await discover()).records, '18.130.0.3')).toMatchObject({ kind: 'eip', resourceId: 'eipalloc-running', status: 'in_use', vpcOrVnet: 'vpc-main', subnet: 'subnet-a' });
   });

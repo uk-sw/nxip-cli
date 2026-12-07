@@ -26,7 +26,7 @@ import type {
   NxipPublicPrefixItem,
   NxipUploadCounts,
 } from '../types.js';
-import type { PublicIpRun } from './cli.js';
+import { ownTagKey, type PublicIpRun } from './cli.js';
 import type { DnsProvider, DnsRecord } from './dns/types.js';
 import type { PublicIpCloud, PublicIpPrefixRecord, PublicIpRecord } from './types.js';
 
@@ -41,11 +41,20 @@ export const DASHBOARD_URL = 'https://app.nx-ip.com';
 export const MAX_ITEMS_PER_UPLOAD = 5000;
 
 /**
+ * The most tags the API stores for one address or prefix (MAX_TAGS in its
+ * routes/observations.ts). Each cloud caps one resource at 50, but on AWS
+ * an address carries its instance's tags as well as its own (for owner
+ * attribution), so the two together can pass 50, and one such address would
+ * get the whole scope refused.
+ */
+export const MAX_TAGS_PER_ITEM = 50;
+
+/**
  * An upload of thousands of addresses with their Azure resource ids and
  * tags is a few megabytes; two minutes covers a slow uplink, and a request
  * that has not answered by then is reported rather than waited on forever.
  */
-const UPLOAD_TIMEOUT_MS = 120_000;
+export const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** The DNS provider whose scope ids are the same accounts and subscriptions as each cloud's. */
 const DNS_PROVIDER_OF: Record<PublicIpCloud, DnsProvider> = { aws: 'route53', azure: 'azure_dns' };
@@ -69,7 +78,7 @@ export interface UploadPlan {
  * upload; vpcOrVnet, subnet, sku, allocation and prefixId are not stored
  * (the API links an address to its prefix itself).
  */
-export function toAddressItem(record: PublicIpRecord & { publicIp: string }): NxipPublicAddressItem {
+export function toAddressItem(record: PublicIpRecord & { publicIp: string }, tags: Record<string, string> = record.tags): NxipPublicAddressItem {
   return {
     region: record.region,
     publicIp: record.publicIp,
@@ -79,9 +88,31 @@ export function toAddressItem(record: PublicIpRecord & { publicIp: string }): Nx
     status: record.status,
     byoip: record.byoip,
     owner: record.owner,
-    tags: record.tags,
+    tags,
     monthlyCostUsd: record.monthlyCostUsd,
   };
+}
+
+/**
+ * At most MAX_TAGS_PER_ITEM tags, chosen so the ones that matter survive:
+ * the owner keys first (they are what attribution reads), then the
+ * address's own tags ahead of those inherited from its instance, and
+ * `aws:` system tags (CloudFormation, Auto Scaling) last, since nobody
+ * filters by them. Within each rank, by key, so the same scan always keeps
+ * the same tags.
+ */
+export function capTags(tags: Record<string, string>, ownerTags: string[], ownKeys: string[] = []): { tags: Record<string, string>; dropped: number } {
+  const keys = Object.keys(tags);
+  if (keys.length <= MAX_TAGS_PER_ITEM) return { tags, dropped: 0 };
+  const own = new Set(ownKeys);
+  const rank = (key: string): number => {
+    const owner = ownerTags.indexOf(key);
+    if (owner >= 0) return owner;
+    const system = key.startsWith('aws:') ? 2 : 0;
+    return ownerTags.length + system + (own.has(key) ? 0 : 1);
+  };
+  const kept = keys.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0)).slice(0, MAX_TAGS_PER_ITEM);
+  return { tags: Object.fromEntries(kept.map((key) => [key, tags[key] as string])), dropped: keys.length - kept.length };
 }
 
 export function toPrefixItem(prefix: PublicIpPrefixRecord): NxipPublicPrefixItem {
@@ -150,10 +181,26 @@ export function planUpload(run: PublicIpRun, options: { dns: boolean }): UploadP
     const unallocated = prefixes.length - allocated.length;
     if (unallocated > 0) plan.notes.push(`${label}: ${unallocated} prefix${unallocated === 1 ? '' : 'es'} with no block allocated yet ${unallocated === 1 ? 'was' : 'were'} not sent.`);
 
+    let trimmedAddresses = 0;
+    let trimmedTags = 0;
+    const addresses = withAddress.map((record) => {
+      const capped = capTags(record.tags, run.ownerTags, run.ownTagKeys.get(ownTagKey(record)));
+      if (capped.dropped > 0) {
+        trimmedAddresses++;
+        trimmedTags += capped.dropped;
+      }
+      return toAddressItem(record, capped.tags);
+    });
+    if (trimmedAddresses > 0) {
+      plan.notes.push(
+        `${label}: ${trimmedAddresses} address${trimmedAddresses === 1 ? '' : 'es'} had more than ${MAX_TAGS_PER_ITEM} tags with ${trimmedAddresses === 1 ? 'its' : 'their'} instance's included; ${trimmedTags} tag${trimmedTags === 1 ? ' was' : 's were'} left out of the upload (aws: system tags first, owner tags kept).`
+      );
+    }
+
     plan.uploads.push({
       kind: 'addresses',
       label,
-      body: { cloud: read.cloud, scope: read.scope, addresses: withAddress.map(toAddressItem), prefixes: allocated.map(toPrefixItem) },
+      body: { cloud: read.cloud, scope: read.scope, addresses, prefixes: allocated.map(toPrefixItem) },
     });
   }
 
@@ -170,6 +217,11 @@ export function planUpload(run: PublicIpRun, options: { dns: boolean }): UploadP
     if (records.length > MAX_ITEMS_PER_UPLOAD) {
       plan.refused.push({ label, reason: tooMany(`${records.length} DNS records`) });
       continue;
+    }
+    if (read.aliasSetsSkipped) {
+      plan.notes.push(
+        `${label}: ${read.aliasSetsSkipped} alias record set${read.aliasSetsSkipped === 1 ? ' was' : 's were'} not sent: ${read.aliasSetsSkipped === 1 ? 'it points' : 'they point'} at an Azure resource, not an address or hostname.`
+      );
     }
     plan.uploads.push({ kind: 'dns', label, body: { provider: read.provider, scope: read.scope, records: records.map(toDnsItem) } });
   }
@@ -231,8 +283,15 @@ export async function executeUpload(plan: UploadPlan, client: NxipClientOptions,
       outcome.uploaded++;
     } catch (error) {
       outcome.failed = true;
-      const status = error instanceof NxipApiError ? ` (HTTP ${error.status})` : '';
-      outcome.lines.push(`  ${upload.label}: refused by nxip${status}: ${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof NxipApiError) {
+        outcome.lines.push(`  ${upload.label}: refused by nxip (HTTP ${error.status}): ${message}`);
+      } else {
+        // No answer at all (a network failure, a timeout): nxip may or may
+        // not have applied it. Either way re-running is safe, because an
+        // upload replaces its scope whole rather than adding to it.
+        outcome.lines.push(`  ${upload.label}: the request did not complete (${message}). Re-running the upload is safe: it replaces the scope whole.`);
+      }
       if (error instanceof NxipApiError && (error.status === 401 || error.status === 403)) {
         for (const rest of plan.uploads.slice(i + 1)) outcome.lines.push(`  ${rest.label}: not uploaded: the API key was refused above`);
         break;

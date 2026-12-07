@@ -12,7 +12,7 @@ import { findPossiblyDangling, unmatchedAddressRecords, type DnsReportSection } 
 import { RANGE_SOURCE_NAMES, RangeSet, fetchProviderPrefixes } from './dns/ranges.js';
 import { discoverRoute53Records } from './dns/route53.js';
 import { mergeDnsDiscoveries, type DnsDiscovery } from './dns/types.js';
-import { buildPublicIpSection } from './findings/index.js';
+import { DEFAULT_OWNER_TAGS, buildPublicIpSection } from './findings/index.js';
 import { createPriceBook, parsePricingOverride, resolveCurrency, type DisplayCurrency, type PricingOverride } from './pricing/index.js';
 import { fetchAzurePriceTable } from './pricing/live.js';
 import type { AzurePriceTable } from './pricing/azure-table.js';
@@ -74,6 +74,18 @@ export interface PublicIpRun {
   addressScopes: AddressScopeRead[];
   /** Null when DNS was not read (--no-dns). */
   dns: DnsDiscovery | null;
+  /** The tag keys that name an owner, in order: the upload keeps them first when it has to trim tags. */
+  ownerTags: string[];
+  /**
+   * The address's own tag keys, where its tags also hold its instance's,
+   * keyed by ownTagKey(). The upload keeps them ahead of the instance's.
+   */
+  ownTagKeys: Map<string, string[]>;
+}
+
+/** The key PublicIpRun.ownTagKeys is looked up by. */
+export function ownTagKey(record: { cloud: string; scope: string; publicIp: string | null }): string {
+  return [record.cloud, record.scope, record.publicIp ?? ''].join('\u0000');
 }
 
 /**
@@ -115,7 +127,15 @@ export async function runPublicIpScan(
   discovery.warnings.unshift(...warnings);
   const priceBook = createPriceBook({ azure: liveAzure, live: liveAzure !== undefined, overrides: override.prices });
   const section = buildPublicIpSection(discovery, { priceBook, ownerTags: options.ownerTags });
-  const run: PublicIpRun = { section, addressScopes: discovery.scopes ?? [], dns: null };
+  const ownTagKeys = new Map<string, string[]>();
+  for (const record of discovery.records) if (record.ownTagKeys) ownTagKeys.set(ownTagKey(record), record.ownTagKeys);
+  const run: PublicIpRun = {
+    section,
+    addressScopes: discovery.scopes ?? [],
+    dns: null,
+    ownerTags: options.ownerTags && options.ownerTags.length > 0 ? options.ownerTags : DEFAULT_OWNER_TAGS,
+    ownTagKeys,
+  };
   if (!options.dns) return run;
 
   // After the addresses, not beside them: a credential that does not work
