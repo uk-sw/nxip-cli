@@ -144,6 +144,21 @@ describe('possibly dangling DNS', () => {
     expect(formatPublicIpMarkdown(section)).not.toContain('Possibly dangling DNS');
   });
 
+  it('still checks one cloud when only the other cloud\'s ranges failed, and says which went unchecked', async () => {
+    const d = deps({
+      fetchProviderPrefixes: vi.fn(async (cloud: 'aws' | 'azure') => {
+        if (cloud === 'azure') throw new Error('HTTP 503');
+        return ['18.130.0.0/16', '2600:1f18::/33'];
+      }),
+    });
+    const { section } = await runPublicIpScan({ providers: ['aws', 'azure'], dns: true }, NO_OVERRIDE, d);
+    expect(section.dns?.rangesUnavailable).toEqual(['azure']);
+    expect(section.dns?.possiblyDangling?.map((f) => f.name)).toEqual(['old.example.com', 'v6.example.com']);
+    const table = formatPublicIpTable(section);
+    expect(table).toContain('Possibly dangling DNS');
+    expect(table).toContain('Not checked: records pointing into Azure space (its ranges could not be fetched).');
+  });
+
   it('reads no DNS without the option, so --no-dns reads none', async () => {
     const d = deps();
     const run = await runPublicIpScan({ providers: ['aws'] }, NO_OVERRIDE, d);

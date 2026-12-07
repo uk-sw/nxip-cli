@@ -28,8 +28,12 @@ const AZURE_SERVICE_TAGS_LINK = /https:\/\/download\.microsoft\.com\/download\/[
 const AZURE_CLOUD_TAG = 'AzureCloud';
 
 // The API's figures: a CDN that has not answered in 15 seconds is not going
-// to, and one retry covers a single bad edge. A scan waits on this, so a
-// provider that is down costs at most about half a minute, then a warning.
+// to, and one retry covers a single bad edge. A scan waits on this: AWS is
+// one file, so at most about 31 seconds (two 15-second attempts and the
+// half-second pause between them); Azure is the download page and then the
+// file, one after the other, so about 61. The two clouds are fetched at the
+// same time, so a provider that is down costs at most about a minute, then
+// a warning.
 const FETCH_TIMEOUT_MS = 15_000;
 const FETCH_RETRIES = 1;
 

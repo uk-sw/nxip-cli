@@ -441,9 +441,13 @@ yet.
 
 The range files are public downloads, fetched at scan time with a timeout
 and one retry; nothing about you is sent to fetch them, and they are only
-fetched when some record points at an address the scan did not find. If one
-cannot be fetched, the report says so under "Not read" and shows no
-dangling section rather than an empty one. Private hosted zones and Azure
+fetched when some record points at an address the scan did not find. A file
+that cannot be fetched is listed under "Not read", and the records pointing
+into that cloud's space go unchecked. When you scan both clouds and only one
+file fails, the section still appears for the other, with a "Not checked"
+line naming the cloud whose records were skipped; when no file can be
+fetched there is no dangling section at all, rather than an empty one that
+would read as all clear. Private hosted zones and Azure
 private DNS zones are skipped: they cannot be taken over from outside. TXT,
 MX and every other record type are never collected. `--no-dns` turns all
 of this off.
