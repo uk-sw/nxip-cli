@@ -84,7 +84,8 @@ npx nxip-cli scan aws
 ```
 
 `scan`, `public-ips` and `scaffold` need no nxip account. `plan`, `apply`,
-`mcp` and `agent` need an API key, free at [nx-ip.com](https://nx-ip.com/signup).
+`mcp` and `agent` need an API key, free at [nx-ip.com](https://nx-ip.com/signup),
+as does `--upload` on `scan` and `public-ips`.
 
 To see what your public IPv4 addresses cost, and which are idle, see
 [Public IPv4 cost](#public-ipv4-cost-nxip-public-ips).
@@ -135,8 +136,8 @@ Provider flags:
 
 | Cloud | Flags | Permissions | Credentials |
 |---|---|---|---|
-| `aws` | `--region NAME,...`, `--all-regions`, `--profile NAME` | read-only `ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeRegions`; for the public IP summary also `ec2:DescribeAddresses`, `ec2:DescribeNetworkInterfaces`, `ec2:DescribeInstances` | the standard AWS chain: environment, named profile, SSO, instance role |
-| `azure` | `--subscription ID,...`, `--all-subscriptions` | the built-in **Reader** role, which covers virtual networks and, for the public IP summary, public IPs, prefixes, network interfaces and VM power state | `DefaultAzureCredential`: `az login`, environment variables, managed or workload identity |
+| `aws` | `--region NAME,...`, `--all-regions`, `--profile NAME` | read-only `ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeRegions`; for the public IP summary also `ec2:DescribeAddresses`, `ec2:DescribeNetworkInterfaces`, `ec2:DescribeInstances`, and for its DNS check `route53:ListHostedZones`, `route53:ListResourceRecordSets` | the standard AWS chain: environment, named profile, SSO, instance role |
+| `azure` | `--subscription ID,...`, `--all-subscriptions` | the built-in **Reader** role, which covers virtual networks and, for the public IP summary, public IPs, prefixes, network interfaces, VM power state and DNS zones | `DefaultAzureCredential`: `az login`, environment variables, managed or workload identity |
 
 `scan aws` and `scan azure` also print a [public IP summary](#public-ipv4-cost-nxip-public-ips)
 after the collision report, and `--json` carries it as `publicIps`. If your
@@ -361,6 +362,7 @@ nxip public-ips aws azure                                   # summary in the ter
 nxip public-ips aws azure --format markdown -o public-ips.md   # a report to share
 nxip public-ips aws --format json                           # the full section, for piping
 nxip public-ips aws azure --fail-on-idle                    # exit 2 on any idle address, for CI
+nxip public-ips aws azure --upload                          # and send it to your nxip dashboard
 ```
 
 ```
@@ -404,14 +406,81 @@ reported.
 | `--refresh-prices` | fetch current Azure list prices from the public [Azure Retail Prices API](https://prices.azure.com/api/retail/prices) instead of the bundled table. It sends nothing about you or your estate; if it fails, the bundled table is used and the report says so |
 | `--currency CODE` | show money in another currency, at a rate you supply in `nxip.pricing.yaml` (there is no exchange-rate lookup). JSON is always USD, as its field names say |
 | `--owner-tags a,b,c` | the tag keys that name an owner, in order |
-| `--region`, `--profile`, `--subscription` | as for `scan` |
+| `--no-dns` | skip reading Route 53 and Azure DNS, and with it the [dangling DNS check](#dns-that-may-point-at-an-address-you-released) and the DNS part of an upload |
+| `--upload` | send what was found to nxip, with `--api-key` or `NXIP_API_KEY` (and `--url`, `--organization`, as for `plan`). See [Uploading to nxip](#uploading-to-nxip---upload) |
+| `--region`, `--profile`, `--subscription` | as for `scan`. `--region` cannot be combined with `--upload` |
 
 On `scan`, the same summary appears after the collision report.
 `--fail-on-idle`, `--refresh-prices`, `--currency` and `--owner-tags` work
-there too; `--no-public-ips` turns it off. It is never added to an
+there too, as do `--no-dns` and `--upload`; `--no-public-ips` turns it off. It is never added to an
 `--emit-manifest` manifest, which stays exactly what `plan` and `apply`
 read, and it is left out under `--redact`, which does not cover addresses
 or owner tags yet.
+
+### DNS that may point at an address you released
+
+Alongside the addresses, the scan reads the A, AAAA and CNAME records of
+every public Route 53 hosted zone and Azure DNS zone it can see, and adds a
+**Possibly dangling DNS** section: each A or AAAA record whose address is in
+the cloud's published ranges (AWS `ip-ranges.json`, Azure Service Tags) but
+is not an address this scan found.
+
+```
+Possibly dangling DNS
+  ⚠ old.example.com A  -> 18.130.9.9       in AWS space, not in this scan  (zone example.com)
+```
+
+A record like that may point at an address you released. The cloud hands
+released addresses to its next customer, who can then serve content on
+your name (subdomain takeover). It is "possibly" because the address may
+belong to an account or subscription this run did not read. Only the
+ranges of the clouds you scanned are used; an alias record (Route 53) or
+alias record set (Azure) is never flagged, because its answer follows the
+resource it points at; CNAMEs to deleted cloud hostnames are not checked
+yet.
+
+The range files are public downloads, fetched at scan time with a timeout
+and one retry; nothing about you is sent to fetch them, and they are only
+fetched when some record points at an address the scan did not find. If one
+cannot be fetched, the report says so under "Not read" and shows no
+dangling section rather than an empty one. Private hosted zones and Azure
+private DNS zones are skipped: they cannot be taken over from outside. TXT,
+MX and every other record type are never collected. `--no-dns` turns all
+of this off.
+
+### Uploading to nxip (`--upload`)
+
+```bash
+NXIP_API_KEY=... npx nxip-cli public-ips aws azure --upload
+```
+
+Without `--upload` nothing leaves your machine. With it, the addresses,
+prefixes and DNS records found are sent to nxip, one request per AWS
+account or Azure subscription (and one per account or subscription for its
+DNS), and appear in the dashboard at
+[app.nx-ip.com](https://app.nx-ip.com), where a record still pointing at an
+address nxip saw you hold and then release is shown as a **confirmed**
+dangling record. nxip never receives your cloud credentials: the scan runs
+with yours, on your machine or in your CI, and a scheduled CI job is how it
+stays fresh. The key needs the Member role or above.
+
+Each upload **replaces** what nxip holds for that account or subscription:
+an address or record missing from it is marked gone. So an account or
+subscription is only ever sent whole. One that was not read whole (a
+region, zone or subscription refused, or the region list could not be
+read) is not sent, and neither is one with more than 5,000 addresses,
+prefixes or DNS records, the most one upload takes; it is never split,
+because the second half would mark the first half gone. `--region` is
+refused with `--upload` for the same reason. An Azure address that has not
+been assigned yet, and a prefix with no block yet, are left out and the
+output says so.
+
+What was sent, and what nxip changed, is printed on stderr (so a JSON or
+Markdown report on stdout stays clean), followed by the dashboard link. If
+any account or subscription was not uploaded, or nxip refused one (a tier
+limit answers 402, a bad key 401), the API's own message is printed and the
+command exits 1; the others are still sent, except after a 401 or 403,
+when the key would be refused for every one.
 
 ### The figures are list-price estimates
 
@@ -456,9 +525,16 @@ for the instances an address is attached to, to see which are stopped).
 `AmazonEC2ReadOnlyAccess` covers all of them. The whole policy is under
 [Credentials](#credentials).
 
+For the DNS check and the DNS part of `--upload`, also
+`route53:ListHostedZones` and `route53:ListResourceRecordSets`
+(`AmazonRoute53ReadOnlyAccess` covers both). Without them the DNS check is
+listed under "Not read" and the rest of the report is unaffected; pass
+`--no-dns` to skip it.
+
 Azure: the built-in **Reader** role on each subscription. It covers public
-IPs, prefixes and network interfaces, and the VM power state read, which
-goes to Resource Manager directly with the same credential.
+IPs, prefixes and network interfaces, the VM power state read, which goes
+to Resource Manager directly with the same credential, and the DNS zones
+and record sets the DNS check reads.
 
 ### Catching new ones in review
 
@@ -1019,12 +1095,14 @@ IP summary need:
     "Effect": "Allow",
     "Action": [
       "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeRegions",
-      "ec2:DescribeAddresses", "ec2:DescribeNetworkInterfaces", "ec2:DescribeInstances"
+      "ec2:DescribeAddresses", "ec2:DescribeNetworkInterfaces", "ec2:DescribeInstances",
+      "route53:ListHostedZones", "route53:ListResourceRecordSets"
     ],
     "Resource": "*"
   }]
 }
 ```
 
-Without the last three, pass `--no-public-ips` to `scan`.
+Without the three `ec2` public IP actions, pass `--no-public-ips` to `scan`;
+without the two `route53` actions, pass `--no-dns`.
 
