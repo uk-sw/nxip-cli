@@ -18,7 +18,7 @@ import { readKnownHosts, KnownHostsError, type KnownHostEntry } from './known-ho
 import type { UnknownHostKey } from './ssh.js';
 import { AgentConfigError, defaultDependencies, loadAgentConfig, runAgent } from './agent.js';
 import { PUBLIC_IP_FORMATS, PUBLIC_IP_PROVIDERS, idleExitCode, loadPricingOptions, runPublicIpScan, type PublicIpFormat, type PublicIpRun } from './public-ip/cli.js';
-import { DASHBOARD_URL, executeUpload, planUpload } from './public-ip/upload.js';
+import { DASHBOARD_URL, UPLOAD_TIMEOUT_MS, executeUpload, planUpload } from './public-ip/upload.js';
 import { formatPublicIpJson, formatPublicIpMarkdown, formatPublicIpTable } from './public-ip/report/index.js';
 import { PricingOverrideError, type DisplayCurrency, type PricingOverride } from './public-ip/pricing/index.js';
 import type { PublicIpSection } from './public-ip/types.js';
@@ -395,8 +395,10 @@ function resolveUploadClient(args: ParsedArgs): NxipClientOptions | { problem: s
  */
 async function uploadPublicIpRun(run: PublicIpRun, args: ParsedArgs, client: NxipClientOptions): Promise<void> {
   // Which organization receives the upload, the same line plan and apply
-  // print first. Advisory, and never fails the upload.
-  const targetLine = await resolveTargetLine(client);
+  // print first. Advisory, and never fails the upload; with the upload's
+  // timeout, so an API that does not answer cannot hang the run before the
+  // upload has even started.
+  const targetLine = await resolveTargetLine({ ...client, timeoutMs: UPLOAD_TIMEOUT_MS });
   console.error('');
   if (targetLine) console.error(targetLine);
   console.error(`Uploading to nxip (${client.baseUrl}):`);

@@ -69,6 +69,7 @@ interface Sent {
   url: string;
   headers: Record<string, string>;
   body: Record<string, unknown> | null;
+  signal: AbortSignal | undefined;
 }
 
 describe('--upload', () => {
@@ -103,7 +104,7 @@ describe('--upload', () => {
     process.env.NXIP_URL = 'http://nxip.test';
     process.chdir(mkdtempSync(join(tmpdir(), 'nxip-upload-cli-')));
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      const request = { method: init.method ?? 'GET', url, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(String(init.body)) : null };
+      const request = { method: init.method ?? 'GET', url, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(String(init.body)) : null, signal: init.signal ?? undefined };
       sent.push(request);
       return answer(request);
     }));
@@ -149,6 +150,12 @@ describe('--upload', () => {
     expect(stderr).toContain(`aws ${ACCOUNT}: 2 addresses (2 added), 0 prefixes`);
     expect(stderr).toContain(`route53 ${ACCOUNT}: 1 DNS record (1 added)`);
     expect(stderr).toContain('See it in the dashboard: https://app.nx-ip.com');
+  });
+
+  it('gives every call it makes a timeout, the target-line check included', async () => {
+    expect(await run(['public-ips', 'aws', '--upload', '--api-key', 'k'])).toBe(0);
+    expect(sent.find((r) => r.method === 'GET')?.url).toContain('/v1/organizations/children');
+    expect(sent.every((r) => r.signal !== undefined)).toBe(true);
   });
 
   it('reads the key from NXIP_API_KEY, as plan and apply do', async () => {
