@@ -62,24 +62,27 @@ export function countUncheckedAaaa(records: DnsRecord[]): number {
  * target is the DNS name of a cloud resource that follows its own
  * lifecycle, which never parses as an address.
  */
-export function unmatchedAddressRecords(records: DnsRecord[], inventory: PublicIpRecord[]): DnsRecord[] {
+export function unmatchedAddressRecords(records: DnsRecord[], inventory: PublicIpRecord[]): ARecord[] {
   const held = new Set<string>();
   for (const record of inventory) {
     const parsed = record.publicIp ? parseAddress(record.publicIp) : null;
     if (parsed) held.add(addressKey(parsed));
   }
-  return records.filter((record) => {
+  return records.filter((record): record is ARecord => {
     if (record.type !== 'A') return false;
     const parsed = parseAddress(record.target);
     return parsed !== null && !held.has(addressKey(parsed));
   });
 }
 
-export function findPossiblyDangling(unmatched: DnsRecord[], ranges: Partial<Record<PublicIpCloud, RangeSet>>): PossiblyDanglingDns[] {
+/** An A record: the only kind the check looks at. */
+export type ARecord = DnsRecord & { type: 'A' };
+
+export function findPossiblyDangling(unmatched: ARecord[], ranges: Partial<Record<PublicIpCloud, RangeSet>>): PossiblyDanglingDns[] {
   const findings: PossiblyDanglingDns[] = [];
   for (const record of unmatched) {
     const parsed = parseAddress(record.target);
-    if (!parsed || record.type !== 'A') continue;
+    if (!parsed) continue;
     const rangeCloud = (Object.keys(ranges) as PublicIpCloud[]).find((cloud) => ranges[cloud]?.contains(parsed));
     if (!rangeCloud) continue;
     findings.push({

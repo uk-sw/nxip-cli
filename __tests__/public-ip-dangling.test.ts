@@ -143,6 +143,13 @@ describe('possibly dangling DNS', () => {
     expect(section.dns?.possiblyDangling).toEqual([]);
   });
 
+  it('fetches nothing when the only unmatched address records are AAAA, which are not checked', async () => {
+    const d = deps({}, { ...DNS, records: [record('held.example.com', 'A', '18.130.0.1'), record('v6.example.com', 'AAAA', '2600:1f18::9')] });
+    const { section } = await runPublicIpScan({ providers: ['aws'], dns: true }, NO_OVERRIDE, d);
+    expect(d.fetchProviderPrefixes).not.toHaveBeenCalled();
+    expect(section.dns).toMatchObject({ possiblyDangling: [], aaaaRecordsNotChecked: 1 });
+  });
+
   it('degrades to a warning and no findings when the ranges cannot be fetched', async () => {
     const d = deps({
       fetchProviderPrefixes: vi.fn(async () => {
