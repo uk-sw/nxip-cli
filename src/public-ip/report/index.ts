@@ -6,6 +6,7 @@
 
 import { formatMoney, USD, type DisplayCurrency } from '../pricing/index.js';
 import { DEFAULT_VPC_MARK, shortResource } from '../findings/index.js';
+import { AAAA_NOT_CHECKED } from '../dns/dangling.js';
 import type { PublicIpRecord, PublicIpSection } from '../types.js';
 
 /** Where the PR Action is documented: the second of the two conversion hooks (spec 5.3). */
@@ -122,7 +123,7 @@ function danglingDnsLines(section: PublicIpSection): string[] {
   if (!dns || dns.possiblyDangling === null) return [];
   const lines = ['', 'Possibly dangling DNS'];
   if (dns.possiblyDangling.length === 0) {
-    lines.push(`  None. ${dns.recordsRead} A, AAAA and CNAME record${dns.recordsRead === 1 ? '' : 's'} read; every A and AAAA record checked points at an address this scan found, or outside cloud space.`);
+    lines.push(`  None. ${dns.recordsRead} A, AAAA and CNAME record${dns.recordsRead === 1 ? '' : 's'} read; every A record checked points at an address this scan found, or outside cloud space.`);
   } else {
     const width = Math.max(...dns.possiblyDangling.map((d) => `${d.name} ${d.type}`.length));
     for (const d of dns.possiblyDangling) {
@@ -130,6 +131,7 @@ function danglingDnsLines(section: PublicIpSection): string[] {
     }
     lines.push(`  ${POSSIBLY_DANGLING_CAVEAT}`);
   }
+  if (dns.aaaaRecordsNotChecked > 0) lines.push(`  ${AAAA_NOT_CHECKED} (${dns.aaaaRecordsNotChecked} read).`);
   if (dns.rangesUnavailable.length > 0) {
     lines.push(`  Not checked: records pointing into ${dns.rangesUnavailable.map((c) => RANGE_NAMES[c] ?? c).join(' or ')} space (its ranges could not be fetched).`);
   }
@@ -232,7 +234,7 @@ export function formatPublicIpMarkdown(section: PublicIpSection, options: Render
   if (section.dns && section.dns.possiblyDangling !== null) {
     out.push('## Possibly dangling DNS', '');
     if (section.dns.possiblyDangling.length === 0) {
-      out.push(`None: every A and AAAA record checked (of ${section.dns.recordsRead} A, AAAA and CNAME records read) points at an address this scan found, or outside cloud space.`, '');
+      out.push(`None: every A record checked (of ${section.dns.recordsRead} A, AAAA and CNAME records read) points at an address this scan found, or outside cloud space.`, '');
     } else {
       out.push(`_${POSSIBLY_DANGLING_CAVEAT}_`, '', '| Name | Type | Points at | Cloud space | Zone |', '|---|---|---|---|---|');
       for (const d of section.dns.possiblyDangling) {
@@ -240,6 +242,7 @@ export function formatPublicIpMarkdown(section: PublicIpSection, options: Render
       }
       out.push('');
     }
+    if (section.dns.aaaaRecordsNotChecked > 0) out.push(`${AAAA_NOT_CHECKED} (${section.dns.aaaaRecordsNotChecked} read).`, '');
     if (section.dns.rangesUnavailable.length > 0) {
       out.push(`Not checked: records pointing into ${section.dns.rangesUnavailable.map((c) => RANGE_NAMES[c] ?? c).join(' or ')} space (its ranges could not be fetched).`, '');
     }

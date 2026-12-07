@@ -8,7 +8,7 @@ import { discoverAwsPublicIps } from './discovery/aws.js';
 import { discoverAzurePublicIps } from './discovery/azure.js';
 import { mergePublicIpDiscoveries, type AddressScopeRead, type PublicIpDiscovery } from './discovery/types.js';
 import { discoverAzureDnsRecords } from './dns/azure-dns.js';
-import { findPossiblyDangling, unmatchedAddressRecords, type DnsReportSection } from './dns/dangling.js';
+import { countUncheckedAaaa, findPossiblyDangling, unmatchedAddressRecords, type DnsReportSection } from './dns/dangling.js';
 import { RANGE_SOURCE_NAMES, RangeSet, fetchProviderPrefixes } from './dns/ranges.js';
 import { discoverRoute53Records } from './dns/route53.js';
 import { mergeDnsDiscoveries, type DnsDiscovery } from './dns/types.js';
@@ -155,7 +155,7 @@ export async function runPublicIpScan(
 
 /**
  * The report's dangling DNS part. The provider ranges are fetched only when
- * some A or AAAA record points at an address this scan did not find, since
+ * some A record points at an address this scan did not find, since
  * otherwise nothing can be dangling and a download would be wasted, and
  * only for the clouds this run scanned: "not in this scan's inventory"
  * means nothing for a cloud the scan never read.
@@ -172,7 +172,8 @@ async function danglingSection(
   fetchPrefixes: (cloud: PublicIpCloud) => Promise<string[]>
 ): Promise<DnsReportSection> {
   const unmatched = unmatchedAddressRecords(dns.records, section.records);
-  if (unmatched.length === 0) return { recordsRead: dns.records.length, possiblyDangling: [], rangesUnavailable: [] };
+  const aaaaRecordsNotChecked = countUncheckedAaaa(dns.records);
+  if (unmatched.length === 0) return { recordsRead: dns.records.length, possiblyDangling: [], rangesUnavailable: [], aaaaRecordsNotChecked };
 
   const clouds = providers.filter((p): p is PublicIpCloud => p === 'aws' || p === 'azure');
   const ranges: Partial<Record<PublicIpCloud, RangeSet>> = {};
@@ -193,6 +194,7 @@ async function danglingSection(
     recordsRead: dns.records.length,
     possiblyDangling: Object.keys(ranges).length > 0 ? findPossiblyDangling(unmatched, ranges) : null,
     rangesUnavailable: unavailable.sort(),
+    aaaaRecordsNotChecked,
   };
 }
 

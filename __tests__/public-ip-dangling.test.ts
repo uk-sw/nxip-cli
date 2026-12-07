@@ -77,6 +77,8 @@ const DNS: DnsDiscovery = {
     record('held.example.com', 'A', '18.130.0.1'),
     // In AWS space, not in this scan: possibly dangling.
     record('old.example.com', 'A', '18.130.9.9'),
+    // In AWS IPv6 space: not checked, since no IPv6 address is inventoried
+    // and it could never match (spec section 0c, item 1).
     record('v6.example.com', 'AAAA', '2600:1f18::9'),
     // Outside every cloud range (someone's own server): not dangling.
     record('own.example.com', 'A', '192.0.2.10'),
@@ -108,13 +110,24 @@ function deps(overrides: Partial<PublicIpRunDeps> = {}, dns: DnsDiscovery = DNS)
 const NO_OVERRIDE = { prices: {}, fxRates: {} };
 
 describe('possibly dangling DNS', () => {
-  it('flags A and AAAA records in the scanned cloud\'s ranges that point at no address this scan found', async () => {
+  it('flags A records in the scanned cloud\'s ranges that point at no address this scan found, and not AAAA records', async () => {
     const { section } = await runPublicIpScan({ providers: ['aws'], dns: true }, NO_OVERRIDE, deps());
     expect(section.dns?.recordsRead).toBe(7);
-    expect(section.dns?.possiblyDangling?.map((d) => `${d.name} ${d.target} ${d.rangeCloud}`)).toEqual([
-      'old.example.com 18.130.9.9 aws',
-      'v6.example.com 2600:1f18::9 aws',
-    ]);
+    expect(section.dns?.possiblyDangling?.map((d) => `${d.name} ${d.target} ${d.rangeCloud}`)).toEqual(['old.example.com 18.130.9.9 aws']);
+    expect(section.dns?.aaaaRecordsNotChecked).toBe(1);
+  });
+
+  it('says AAAA records were not checked, in the table and the Markdown report, only when there were some', async () => {
+    const { section } = await runPublicIpScan({ providers: ['aws'], dns: true }, NO_OVERRIDE, deps());
+    expect(formatPublicIpTable(section)).toContain('  AAAA records not checked: IPv6 addresses are not inventoried yet (1 read).');
+    expect(formatPublicIpMarkdown(section)).toContain('AAAA records not checked: IPv6 addresses are not inventoried yet (1 read).');
+    const withoutAaaa = await runPublicIpScan({ providers: ['aws'], dns: true }, NO_OVERRIDE, deps({}, { ...DNS, records: DNS.records.filter((r) => r.type !== 'AAAA') }));
+    expect(formatPublicIpTable(withoutAaaa.section)).not.toContain('AAAA records not checked');
+  });
+
+  it('still uploads AAAA records: only the local check skips them', async () => {
+    const run = await runPublicIpScan({ providers: ['aws'], dns: true }, NO_OVERRIDE, deps());
+    expect(run.dns?.records.some((r) => r.type === 'AAAA' && r.name === 'v6.example.com')).toBe(true);
   });
 
   it('fetches only the scanned clouds\' ranges', async () => {
@@ -153,7 +166,7 @@ describe('possibly dangling DNS', () => {
     });
     const { section } = await runPublicIpScan({ providers: ['aws', 'azure'], dns: true }, NO_OVERRIDE, d);
     expect(section.dns?.rangesUnavailable).toEqual(['azure']);
-    expect(section.dns?.possiblyDangling?.map((f) => f.name)).toEqual(['old.example.com', 'v6.example.com']);
+    expect(section.dns?.possiblyDangling?.map((f) => f.name)).toEqual(['old.example.com']);
     const table = formatPublicIpTable(section);
     expect(table).toContain('Possibly dangling DNS');
     expect(table).toContain('Not checked: records pointing into Azure space (its ranges could not be fetched).');

@@ -421,9 +421,13 @@ or owner tags yet.
 
 Alongside the addresses, the scan reads the A, AAAA and CNAME records of
 every public Route 53 hosted zone and Azure DNS zone it can see, and adds a
-**Possibly dangling DNS** section: each A or AAAA record whose address is in
-the cloud's published ranges (AWS `ip-ranges.json`, Azure Service Tags) but
-is not an address this scan found.
+**Possibly dangling DNS** section: each A record whose address is in the
+cloud's published ranges (AWS `ip-ranges.json`, Azure Service Tags) but is
+not an address this scan found. AAAA records are not checked yet, because
+the scan does not inventory IPv6 addresses, so every AAAA record into cloud
+IPv6 space would be flagged; the section says how many were skipped
+("AAAA records not checked: IPv6 addresses are not inventoried yet"). They
+are still read and, with `--upload`, still sent.
 
 ```
 Possibly dangling DNS
