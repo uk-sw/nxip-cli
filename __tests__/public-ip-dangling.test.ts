@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runPublicIpScan, type PublicIpRunDeps } from '../src/public-ip/cli.js';
+import { ownTagKey, runPublicIpScan, type PublicIpRunDeps } from '../src/public-ip/cli.js';
 import { AWS_IP_RANGES_URL, AZURE_SERVICE_TAGS_PAGE_URL, RangeSet, fetchProviderPrefixes } from '../src/public-ip/dns/ranges.js';
 import { parseAddress } from '../src/public-ip/dns/address.js';
 import type { PublicIpDiscovery } from '../src/public-ip/discovery/types.js';
@@ -157,6 +157,13 @@ describe('possibly dangling DNS', () => {
     const table = formatPublicIpTable(section);
     expect(table).toContain('Possibly dangling DNS');
     expect(table).toContain('Not checked: records pointing into Azure space (its ranges could not be fetched).');
+  });
+
+  it('carries each address\'s own tag keys and the owner tag keys to the upload', async () => {
+    const withOwn: PublicIpDiscovery = { ...ADDRESSES, records: [{ ...ADDRESSES.records[0] as PublicIpDiscovery['records'][number], ownTagKeys: ['owner'] }] };
+    const run = await runPublicIpScan({ providers: ['aws'], ownerTags: ['squad'] }, NO_OVERRIDE, deps({ discoverAws: vi.fn(async () => withOwn) }));
+    expect(run.ownTagKeys.get(ownTagKey({ cloud: 'aws', scope: ACCOUNT, publicIp: '18.130.0.1' }))).toEqual(['owner']);
+    expect(run.ownerTags).toEqual(['squad']);
   });
 
   it('reads no DNS without the option, so --no-dns reads none', async () => {
