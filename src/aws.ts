@@ -121,9 +121,9 @@ export async function resolveAwsRegions(
    * Told when the region list could not be read and the scan fell back to
    * the seed region alone. The public IP discovery needs to know, because
    * an account read in one region is not the whole account and must not be
-   * uploaded as if it were.
+   * uploaded as if it were. Given the reason, so the caller can name it.
    */
-  onNarrowed?: () => void
+  onNarrowed?: (reason: string) => void
 ): Promise<string[]> {
   const { EC2Client, DescribeRegionsCommand } = sdk;
   // Every region by default, which matches Azure's default of every
@@ -152,13 +152,41 @@ export async function resolveAwsRegions(
       // identity predating this change may not have. Falling back to one
       // region beats failing outright, but it is said out loud rather than
       // silently narrowing the scan and reporting a clean result.
-      console.error(`Could not list regions (${describeAwsFailure(error)}).`);
-      console.error(`Scanning ${seedRegion} only. Grant ec2:DescribeRegions, or pass --region a,b,c.`);
+      // An organization that denies regions with a service control policy
+      // (Control Tower's region deny does) refuses ec2:DescribeRegions in
+      // the denied ones too, and no grant to this identity can fix that:
+      // the list has to be read from a region the organization allows.
+      const scp = isScpExplicitDeny(error);
+      console.error(`Could not list regions (${scp ? `ec2:DescribeRegions is denied in ${seedRegion} by a service control policy` : describeAwsFailure(error)}).`);
+      console.error(
+        scp
+          ? `Scanning ${seedRegion} only. Set AWS_REGION to a region your organization allows, so the region list can be read there.`
+          : `Scanning ${seedRegion} only. Grant ec2:DescribeRegions, or pass --region a,b,c.`
+      );
       regions = [seedRegion];
-      onNarrowed?.();
+      onNarrowed?.(
+        scp
+          ? `the region list could not be read: ec2:DescribeRegions is denied in ${seedRegion} by a service control policy (set AWS_REGION to a region your organization allows)`
+          : `the region list could not be read (ec2:DescribeRegions), so only ${seedRegion} was`
+      );
     }
   }
   return regions;
+}
+
+/**
+ * Whether an error is an explicit deny from a service control policy, the
+ * way AWS Organizations (and Control Tower's region deny) refuses a region
+ * for every identity in an account. Only the AWS wording that names the
+ * SCP qualifies: "... is not authorized to perform: ec2:DescribeAddresses
+ * with an explicit deny in a service control policy". An access denied
+ * without it is a missing permission on this identity, which is something
+ * to fix, not a region nobody can use.
+ */
+export function isScpExplicitDeny(error: unknown): boolean {
+  const name = error instanceof Error ? error.name : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return /UnauthorizedOperation|AccessDenied/i.test(`${name} ${message}`) && /with an explicit deny in a service control policy/i.test(message);
 }
 
 /**

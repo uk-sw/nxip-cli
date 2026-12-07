@@ -14,7 +14,7 @@ import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { discoverAwsPublicIps } from '../src/public-ip/discovery/aws.js';
 import { buildPublicIpSection } from '../src/public-ip/findings/index.js';
 import { createPriceBook } from '../src/public-ip/pricing/index.js';
-import { AwsScanError } from '../src/aws.js';
+import { AwsScanError, isScpExplicitDeny } from '../src/aws.js';
 
 // The real EC2Client and command classes, with send() answered per region
 // from the fixtures below. The discovery imports the SDK lazily, and the
@@ -241,6 +241,89 @@ describe('AWS public IP discovery', () => {
     expect(result.warnings).toHaveLength(1);
     expect(result.warnings[0]).toMatch(/^aws ap-east-1: Access denied\. This command needs read-only ec2:DescribeAddresses/);
     expect(result.records.length).toBe(11);
+  });
+
+  // The errors EC2 returns, word for word apart from the account and the
+  // encoded message. An explicit deny in a service control policy (what
+  // Control Tower's region deny produces) names the SCP; a missing grant on
+  // the identity names no policy that allows it.
+  const scpDeny = (action: string) =>
+    Object.assign(
+      new Error(
+        `You are not authorized to perform this operation. User: arn:aws:sts::${ACCOUNT}:assumed-role/ReadOnly/nxip is not authorized to perform: ${action} with an explicit deny in a service control policy. Encoded authorization failure message: 4Zx0Qm`
+      ),
+      { name: 'UnauthorizedOperation' }
+    );
+  const identityDeny = (action: string) =>
+    Object.assign(
+      new Error(
+        `You are not authorized to perform this operation. User: arn:aws:sts::${ACCOUNT}:assumed-role/ReadOnly/nxip is not authorized to perform: ${action} because no identity-based policy allows the ${action} action. Encoded authorization failure message: 9Kp2Lr`
+      ),
+      { name: 'UnauthorizedOperation' }
+    );
+  const throttled = () => Object.assign(new Error('Request limit exceeded.'), { name: 'RequestLimitExceeded' });
+
+  /** Two regions; ap-east-1's calls fail the way `fail` says. */
+  function stubWithDeniedRegion(fail: { addresses?: Error; interfaces?: Error }) {
+    stubLondon();
+    ec2.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-west-2' }, { RegionName: 'ap-east-1' }] });
+    ec2.on(DescribeAddressesCommand).callsFake(async (_input, getClient) => {
+      if (fail.addresses && (await (getClient() as EC2Client).config.region()) === 'ap-east-1') throw fail.addresses;
+      return { Addresses: LONDON.addresses };
+    });
+    if (fail.interfaces) {
+      ec2.on(DescribeNetworkInterfacesCommand).callsFake(async (input: { NextToken?: string }, getClient) => {
+        if ((await (getClient() as EC2Client).config.region()) === 'ap-east-1') throw fail.interfaces;
+        return input.NextToken ? { NetworkInterfaces: LONDON.interfaces.slice(4) } : { NetworkInterfaces: LONDON.interfaces.slice(0, 4), NextToken: 'page2' };
+      });
+    }
+  }
+
+  describe('a region denied by a service control policy (spec 0c, item 2)', () => {
+    it('counts as not in use: the account stays whole, and the region is named', async () => {
+      stubWithDeniedRegion({ addresses: scpDeny('ec2:DescribeAddresses') });
+      const result = await discoverAwsPublicIps({});
+      expect(result.scopes).toEqual([{ cloud: 'aws', scope: ACCOUNT, problem: null }]);
+      expect(result.warnings).toEqual(['aws: 1 region is denied by a service control policy and counted as not in use: ap-east-1']);
+      expect(result.records.length).toBe(11);
+    });
+
+    it('does not count an access denied that names no SCP: that is a missing grant', async () => {
+      stubWithDeniedRegion({ addresses: identityDeny('ec2:DescribeAddresses') });
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope?.problem).toBe('1 region could not be read (ap-east-1)');
+    });
+
+    it('does not count throttling', async () => {
+      stubWithDeniedRegion({ addresses: throttled() });
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope?.problem).toBe('1 region could not be read (ap-east-1)');
+    });
+
+    it('does not count an SCP deny after the region has answered: it is in use', async () => {
+      stubWithDeniedRegion({ interfaces: scpDeny('ec2:DescribeNetworkInterfaces') });
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope?.problem).toBe('1 region could not be read (ap-east-1)');
+    });
+
+    it('when the region list itself is SCP-denied, says so and how to fix it, and the account is not whole', async () => {
+      stubLondon();
+      ec2.on(DescribeRegionsCommand).rejects(scpDeny('ec2:DescribeRegions'));
+      const stderr: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void stderr.push(a.join(' ')));
+      const [scope] = (await discoverAwsPublicIps({})).scopes ?? [];
+      expect(scope?.problem).toBe(
+        'the region list could not be read: ec2:DescribeRegions is denied in us-east-1 by a service control policy (set AWS_REGION to a region your organization allows)'
+      );
+      expect(stderr.join('\n')).toContain('Set AWS_REGION to a region your organization allows');
+    });
+
+    it('recognises only the SCP wording on an access-denied error', () => {
+      expect(isScpExplicitDeny(scpDeny('ec2:DescribeAddresses'))).toBe(true);
+      expect(isScpExplicitDeny(Object.assign(new Error('User: x is not authorized to perform: ec2:DescribeAddresses with an explicit deny in a service control policy'), { name: 'AccessDenied' }))).toBe(true);
+      expect(isScpExplicitDeny(identityDeny('ec2:DescribeAddresses'))).toBe(false);
+      expect(isScpExplicitDeny(Object.assign(new Error('with an explicit deny in a service control policy'), { name: 'ThrottlingException' }))).toBe(false);
+    });
   });
 
   // The scope an upload may send. An account read in part must say so, or

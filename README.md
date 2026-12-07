@@ -479,7 +479,17 @@ region, zone or subscription refused, or the region list could not be
 read) is not sent, and neither is one with more than 5,000 addresses,
 prefixes or DNS records, the most one upload takes; it is never split,
 because the second half would mark the first half gone. `--region` is
-refused with `--upload` for the same reason. An Azure address that has not
+refused with `--upload` for the same reason.
+
+A region your organization denies with a service control policy (Control
+Tower's region deny, for example) is the exception: when its first read is
+refused with AWS's "explicit deny in a service control policy" wording,
+nobody can run anything there, so it counts as not in use, the account is
+still sent whole, and the output names each such region. Any other refusal
+in a region (an access denied that names no SCP, throttling, a network
+error) still keeps the account from being sent. If `ec2:DescribeRegions`
+itself is denied in the region the scan starts from, set `AWS_REGION` to a
+region your organization allows. An Azure address that has not
 been assigned yet, and a prefix with no block yet, are left out and the
 output says so.
 
