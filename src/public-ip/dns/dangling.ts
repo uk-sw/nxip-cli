@@ -41,9 +41,10 @@ export interface DnsReportSection {
 
 /**
  * The plain A and AAAA records that point at no address this scan found:
- * the only records the check needs ranges for. Aliases are left out, since
- * their target is a cloud resource that follows its own lifecycle, not an
- * address; so are CNAMEs (section 3.3: their takeover is a different check).
+ * the only records the check needs ranges for. CNAMEs are left out (section
+ * 3.3: their takeover is a different check), and so are aliases without a
+ * rule of their own: an alias's target is the DNS name of a cloud resource
+ * that follows its own lifecycle, which never parses as an address.
  */
 export function unmatchedAddressRecords(records: DnsRecord[], inventory: PublicIpRecord[]): DnsRecord[] {
   const held = new Set<string>();
@@ -52,7 +53,7 @@ export function unmatchedAddressRecords(records: DnsRecord[], inventory: PublicI
     if (parsed) held.add(addressKey(parsed));
   }
   return records.filter((record) => {
-    if (record.type === 'CNAME' || record.aliasTarget) return false;
+    if (record.type === 'CNAME') return false;
     const parsed = parseAddress(record.target);
     return parsed !== null && !held.has(addressKey(parsed));
   });
