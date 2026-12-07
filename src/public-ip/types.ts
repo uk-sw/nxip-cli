@@ -5,6 +5,8 @@
 // currency was asked for: the field names say so, and a JSON consumer
 // should never have to guess which currency a number is in.
 
+import type { DnsReportSection } from './dns/dangling.js';
+
 export type PublicIpCloud = 'aws' | 'azure';
 
 export type PublicIpStatus = 'idle' | 'attached_to_stopped' | 'in_use' | 'in_use_not_billed';
@@ -93,4 +95,10 @@ export interface PublicIpSection {
   };
   /** Regions or subscriptions that could not be read, said rather than hidden. */
   warnings: string[];
+  /**
+   * The dangling DNS check (docs/specs/public-address-inventory.md, section
+   * 3.1). Additive to the public IP cost spec's shape, and absent when DNS
+   * was not read (--no-dns, or a caller that never asked for it).
+   */
+  dns?: DnsReportSection;
 }

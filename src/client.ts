@@ -5,6 +5,8 @@ import type {
   NxipAddress,
   NxipAddressBody,
   NxipCreatedSubnet,
+  NxipDnsUpload,
+  NxipDnsUploadResult,
   NxipKeySelf,
   NxipLookupResult,
   NxipPool,
@@ -14,6 +16,8 @@ import type {
   NxipProposal,
   NxipProposalOperation,
   NxipProposalStatus,
+  NxipPublicAddressUpload,
+  NxipPublicAddressUploadResult,
   NxipSearchResult,
   NxipSubnet,
   NxipSubnetBody,
@@ -254,6 +258,20 @@ export function createSubnet(options: NxipClientOptions, body: NxipSubnetBody): 
 /** Calls POST /v1/pools. Pools have no preview endpoint, unlike subnets. */
 export function createPool(options: NxipClientOptions, body: NxipPoolBody): Promise<NxipPool> {
   return request(options, '/v1/pools', body);
+}
+
+/**
+ * POST /v1/public/addresses: one cloud scope's public addresses and
+ * prefixes, replacing what nxip held for that scope. Sent only by
+ * `--upload` (docs/specs/public-address-inventory.md, section 3.1).
+ */
+export function uploadPublicAddresses(options: NxipClientOptions, body: NxipPublicAddressUpload): Promise<NxipPublicAddressUploadResult> {
+  return request(options, '/v1/public/addresses', body);
+}
+
+/** POST /v1/public/dns: one DNS scope's records, replacing that scope the same way. */
+export function uploadDnsRecords(options: NxipClientOptions, body: NxipDnsUpload): Promise<NxipDnsUploadResult> {
+  return request(options, '/v1/public/dns', body);
 }
 
 // A ceiling that exists only so a paging bug cannot loop forever. It is far

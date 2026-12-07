@@ -88,6 +88,8 @@ export function formatPublicIpTable(section: PublicIpSection, options: RenderOpt
     lines.push(`  ⚠ ${autoAssign.length} subnet${autoAssign.length === 1 ? '' : 's'} auto-assign public IPs${inDefault > 0 ? ` (${inDefault} in ${inDefault === 1 ? 'a default VPC' : 'default VPCs'})` : ''}`);
   }
 
+  lines.push(...danglingDnsLines(section));
+
   if (section.warnings.length > 0) {
     lines.push('', 'Not read');
     for (const warning of section.warnings) lines.push(`  ${warning}`);
@@ -98,6 +100,40 @@ export function formatPublicIpTable(section: PublicIpSection, options: RenderOpt
   lines.push('', `Full report: npx nxip-cli public-ips ${providers} --format markdown --output public-ips.md`);
   lines.push(`Prevent this in PRs: ${PR_ACTION_DOCS_URL}`);
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Why "possibly", said every time the section is shown: a single scan has
+ * no history, so an address in cloud space that it did not find may simply
+ * belong to an account or subscription it did not read.
+ */
+export const POSSIBLY_DANGLING_CAVEAT =
+  'Possibly: each address is in its cloud\'s published ranges but not in this scan, so it may have been released (anyone it is given to next can serve your domain), or it may belong to an account or subscription this scan did not read.';
+
+const RANGE_NAMES: Record<string, string> = { aws: 'AWS', azure: 'Azure' };
+
+/**
+ * The terminal's dangling DNS part. Nothing when DNS was not read, or when
+ * no provider ranges could be fetched (the warning under "Not read" says
+ * so): an empty section there would read as a clean result.
+ */
+function danglingDnsLines(section: PublicIpSection): string[] {
+  const dns = section.dns;
+  if (!dns || dns.possiblyDangling === null) return [];
+  const lines = ['', 'Possibly dangling DNS'];
+  if (dns.possiblyDangling.length === 0) {
+    lines.push(`  None. ${dns.recordsRead} A, AAAA and CNAME record${dns.recordsRead === 1 ? '' : 's'} read; every A and AAAA record checked points at an address this scan found, or outside cloud space.`);
+  } else {
+    const width = Math.max(...dns.possiblyDangling.map((d) => `${d.name} ${d.type}`.length));
+    for (const d of dns.possiblyDangling) {
+      lines.push(`  ⚠ ${pad(`${d.name} ${d.type}`, width)}  -> ${pad(d.target, 15)}  in ${RANGE_NAMES[d.rangeCloud] ?? d.rangeCloud} space, not in this scan  (zone ${d.zoneName})`);
+    }
+    lines.push(`  ${POSSIBLY_DANGLING_CAVEAT}`);
+  }
+  if (dns.rangesUnavailable.length > 0) {
+    lines.push(`  Not checked: records pointing into ${dns.rangesUnavailable.map((c) => RANGE_NAMES[c] ?? c).join(' or ')} space (its ranges could not be fetched).`);
+  }
+  return lines;
 }
 
 interface Saving {
@@ -191,6 +227,22 @@ export function formatPublicIpMarkdown(section: PublicIpSection, options: Render
       out.push(`| ${cell(p.scope)} | ${cell(p.region)} | \`${cell(shortResource(p.resourceId))}\` | ${cell(p.cidr)} | ${p.allocatedIps} of ${p.totalIps} | ${p.utilisationPct}% | ${cell(p.owner ?? 'untagged')} | ${money(p.monthlyCostUsd)} |`);
     }
     out.push('');
+  }
+
+  if (section.dns && section.dns.possiblyDangling !== null) {
+    out.push('## Possibly dangling DNS', '');
+    if (section.dns.possiblyDangling.length === 0) {
+      out.push(`None: every A and AAAA record checked (of ${section.dns.recordsRead} A, AAAA and CNAME records read) points at an address this scan found, or outside cloud space.`, '');
+    } else {
+      out.push(`_${POSSIBLY_DANGLING_CAVEAT}_`, '', '| Name | Type | Points at | Cloud space | Zone |', '|---|---|---|---|---|');
+      for (const d of section.dns.possiblyDangling) {
+        out.push(`| ${cell(d.name)} | ${d.type} | ${cell(d.target)} | ${RANGE_NAMES[d.rangeCloud] ?? d.rangeCloud} | ${cell(d.zoneName)} |`);
+      }
+      out.push('');
+    }
+    if (section.dns.rangesUnavailable.length > 0) {
+      out.push(`Not checked: records pointing into ${section.dns.rangesUnavailable.map((c) => RANGE_NAMES[c] ?? c).join(' or ')} space (its ranges could not be fetched).`, '');
+    }
   }
 
   if (section.warnings.length > 0) {
