@@ -175,6 +175,17 @@ describe('Azure public IP discovery', () => {
     });
     expect(result.warnings).toEqual([expect.stringMatching(/^azure subscription other: Access denied\. .*Reader/)]);
     expect(result.records.length).toBe(8);
+    // The refusing subscription is not whole, so --upload will not send it;
+    // the other one is.
+    expect(result.scopes).toEqual([
+      { cloud: 'azure', scope: SUB, problem: null },
+      { cloud: 'azure', scope: 'other', problem: expect.stringMatching(/^its public IPs could not be read: Access denied/) },
+    ]);
+  });
+
+  it('keeps a subscription whole when only the NIC read failed: detail is lost, no address is', async () => {
+    const result = await discover(reader({ networkInterfaces: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('throttled')) }) }) }));
+    expect(result.scopes).toEqual([{ cloud: 'azure', scope: SUB, problem: null }]);
   });
 
   it('stops on credentials that do not work', async () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { resolveClientOptions, resolveTargetLine, listPools, listAllPoolDetails, listAllSubnets } from './client.js';
+import { resolveClientOptions, resolveTargetLine, listPools, listAllPoolDetails, listAllSubnets, type NxipClientOptions } from './client.js';
 import { ManifestError, parseFullManifest, type Manifest } from './manifest.js';
 import { formatPlan, planManifest, planPools, formatPoolPlan, annotateAgainstPools, formatAnnotatedPlan, formatNestedEntries, findCrossPoolOverlaps, formatCrossPoolOverlaps, planExitCode } from './plan.js';
 import { applyExitCode, applyFullManifest, formatApplyResults } from './apply.js';
@@ -17,7 +17,8 @@ import { discoverCisco, CiscoScanError, WHAT_NXIP_NEVER_DOES } from './cisco.js'
 import { readKnownHosts, KnownHostsError, type KnownHostEntry } from './known-hosts.js';
 import type { UnknownHostKey } from './ssh.js';
 import { AgentConfigError, defaultDependencies, loadAgentConfig, runAgent } from './agent.js';
-import { PUBLIC_IP_FORMATS, PUBLIC_IP_PROVIDERS, idleExitCode, loadPricingOptions, runPublicIpScan, type PublicIpFormat } from './public-ip/cli.js';
+import { PUBLIC_IP_FORMATS, PUBLIC_IP_PROVIDERS, idleExitCode, loadPricingOptions, runPublicIpScan, type PublicIpFormat, type PublicIpRun } from './public-ip/cli.js';
+import { DASHBOARD_URL, UPLOAD_TIMEOUT_MS, executeUpload, planUpload } from './public-ip/upload.js';
 import { formatPublicIpJson, formatPublicIpMarkdown, formatPublicIpTable } from './public-ip/report/index.js';
 import { PricingOverrideError, type DisplayCurrency, type PricingOverride } from './public-ip/pricing/index.js';
 import type { PublicIpSection } from './public-ip/types.js';
@@ -69,6 +70,10 @@ interface ParsedArgs {
   ownerTags?: string[];
   /** scan only: false with --no-public-ips. */
   publicIps: boolean;
+  /** public-ips and scan: send the public IP inventory and DNS to nxip. */
+  upload: boolean;
+  /** public-ips and scan: false with --no-dns, which skips Route 53 and Azure DNS. */
+  dns: boolean;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -93,6 +98,8 @@ function parseArgs(argv: string[]): ParsedArgs {
     failOnIdle: false,
     refreshPrices: false,
     publicIps: true,
+    upload: false,
+    dns: true,
   };
 
   // `scan` takes one or more providers as leading positionals, so
@@ -183,6 +190,10 @@ function parseArgs(argv: string[]): ParsedArgs {
       args.ownerTags = (rest[++i] ?? '').split(',').map((t) => t.trim()).filter(Boolean);
     } else if (arg === '--no-public-ips') {
       args.publicIps = false;
+    } else if (arg === '--upload') {
+      args.upload = true;
+    } else if (arg === '--no-dns') {
+      args.dns = false;
     }
   }
 
@@ -226,6 +237,9 @@ function printUsage(stream: 'out' | 'err' = 'err') {
   write('                     [--redact] [--json] [--emit-manifest] [-o FILE]');
   write('                     [--fail-on-overlap]   exit 1 if a real conflict is found');
   write('                     [--no-public-ips]     skip the public IP summary (aws and azure include it by default)');
+  write('                     [--no-dns]            skip the DNS read and the dangling DNS check');
+  write('                     [--upload [--api-key KEY] [--url URL] [--organization ID]]');
+  write('                                           send the public IP inventory and DNS to nxip');
   write('         aws:   [--region NAME,...] [--profile NAME]');
   write('         azure: [--subscription ID,...]');
   write('         cisco: --host HOST[:PORT] [--host ...] [--user NAME] [--key-file PATH]');
@@ -235,7 +249,11 @@ function printUsage(stream: 'out' | 'err' = 'err') {
   write(`       ${CLI} public-ips <aws|azure> [aws|azure] [--format table|json|markdown] [-o FILE]`);
   write('                     [--fail-on-idle]      exit 2 if any public IP is idle');
   write('                     [--refresh-prices] [--currency CODE] [--owner-tags KEY,...]');
-  write('                     public IPv4 addresses, what they cost (list-price estimates), and which are idle');
+  write('                     [--no-dns]            skip the DNS read and the dangling DNS check');
+  write('                     [--upload [--api-key KEY] [--url URL] [--organization ID]]');
+  write('                                           send the inventory and DNS to nxip, one request per account or subscription');
+  write('                     public IPv4 addresses, what they cost (list-price estimates), which are idle,');
+  write('                     and DNS records that may point at an address you no longer hold');
   write(`       ${CLI} agent --config <agent.yaml>   read devices on a schedule, file change proposals (needs NXIP_API_KEY)`);
   write(`       ${CLI} scaffold -f <site.yaml> [-o <manifest.yaml>]`);
   write(`       ${CLI} <plan|apply> -f <manifest.yaml> [--api-key KEY] [--url URL] [--organization ID] [--auto-approve]`);
@@ -255,7 +273,8 @@ function printUsage(stream: 'out' | 'err' = 'err') {
   write('this machine. It never contacts nxip. To compare against what your nxip');
   write(`organization already holds, use \`${CLI} plan -f <manifest.yaml>\` instead.`);
   write('');
-  write('scan, public-ips and scaffold need no nxip account. plan, apply, tree, mcp and agent need an API key.');
+  write('scan, public-ips and scaffold need no nxip account (and send nothing to nxip unless --upload is');
+  write('passed). plan, apply, tree, mcp and agent need an API key, as does --upload.');
   write('');
   write('What nxip never does, on your network:');
   for (const line of WHAT_NXIP_NEVER_DOES) write(`  ${line}`);
@@ -348,7 +367,51 @@ function publicIpRunOptions(args: ParsedArgs, providers: string[]) {
     refreshPrices: args.refreshPrices,
     currency: args.currency,
     ownerTags: args.ownerTags,
+    dns: args.dns,
   };
+}
+
+/**
+ * --upload's checks, made before any cloud is read so a mistake costs a
+ * second rather than a scan. The key, URL and organization resolve exactly
+ * as for plan and apply. --region is refused because an upload replaces an
+ * AWS account whole: an account read in some regions would have every
+ * address in the others marked gone.
+ */
+function resolveUploadClient(args: ParsedArgs): NxipClientOptions | { problem: string } {
+  if (args.regions && args.regions.length > 0) {
+    return { problem: '--upload sends each AWS account whole, so it cannot be combined with --region: an upload of some regions would mark every address in the others gone. Drop --region to scan every region.' };
+  }
+  const client = resolveClientOptions(args.apiKey, args.url, args.organization);
+  if (!client.apiKey) return { problem: '--upload needs an API key. Set NXIP_API_KEY, or pass --api-key. Get one free at https://nx-ip.com/signup.' };
+  return client;
+}
+
+/**
+ * Sends what the run found, one scope per request, and says what happened
+ * to each. On stderr throughout, like the scan's other notes, so a JSON or
+ * Markdown report on stdout is never interleaved with it. Any scope not
+ * uploaded sets exit 1: --upload was asked for, and it did not all happen.
+ */
+async function uploadPublicIpRun(run: PublicIpRun, args: ParsedArgs, client: NxipClientOptions): Promise<void> {
+  // Which organization receives the upload, the same line plan and apply
+  // print first. Advisory, and never fails the upload; with the upload's
+  // timeout, so an API that does not answer cannot hang the run before the
+  // upload has even started.
+  const targetLine = await resolveTargetLine({ ...client, timeoutMs: UPLOAD_TIMEOUT_MS });
+  console.error('');
+  if (targetLine) console.error(targetLine);
+  console.error(`Uploading to nxip (${client.baseUrl}):`);
+  const plan = planUpload(run, { dns: args.dns });
+  for (const note of plan.notes) console.error(`  Note: ${note}`);
+  const outcome = await executeUpload(plan, client);
+  for (const line of outcome.lines) console.error(line);
+  if (plan.uploads.length + plan.refused.length === 0) console.error('  Nothing to upload: no account or subscription was read.');
+  if (outcome.uploaded > 0) console.error(`See it in the dashboard: ${DASHBOARD_URL}`);
+  if (outcome.failed || outcome.uploaded === 0) {
+    console.error('Upload incomplete: nxip still holds what it had before for every scope above not shown as uploaded.');
+    process.exitCode = 1;
+  }
 }
 
 function renderPublicIps(section: PublicIpSection, format: PublicIpFormat, currency: DisplayCurrency, providers: string[]): string {
@@ -457,10 +520,16 @@ async function main() {
       process.exitCode = 1;
       return;
     }
+    const uploadClient = args.upload ? resolveUploadClient(args) : null;
+    if (uploadClient && 'problem' in uploadClient) {
+      console.error(uploadClient.problem);
+      process.exitCode = 1;
+      return;
+    }
 
-    let section: PublicIpSection;
+    let run: PublicIpRun;
     try {
-      section = await runPublicIpScan(publicIpRunOptions(args, args.providers), pricing.override);
+      run = await runPublicIpScan(publicIpRunOptions(args, args.providers), pricing.override);
     } catch (error) {
       const known = error instanceof AwsScanError || error instanceof AzureScanError;
       console.error(known ? (error as Error).message : `public-ips failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -468,6 +537,7 @@ async function main() {
       return;
     }
 
+    const { section } = run;
     const text = renderPublicIps(section, format, pricing.currency, args.providers);
     // The table lists what could not be read; JSON and Markdown carry it in
     // the document, which may be going to a file or a pipe, so it is said on
@@ -479,6 +549,7 @@ async function main() {
     } else {
       process.stdout.write(text);
     }
+    if (uploadClient) await uploadPublicIpRun(run, args, uploadClient);
     if (args.failOnIdle) applyIdleExitCode(section);
     return;
   }
@@ -521,6 +592,24 @@ async function main() {
     // discovery failure does below: the collision scan, which scan existed
     // for before any of this, must not start failing because of a pricing
     // file in the working directory (spec 9.2).
+    // --upload sends the public IP part, so a run that will not read it
+    // has nothing to send; said now, before the scan, not after it.
+    let uploadClient: NxipClientOptions | null = null;
+    if (args.upload) {
+      if (!wantPublicIps) {
+        console.error('--upload sends the public IP inventory, which this scan does not read' + (publicIpClouds.length === 0 ? ' (it comes from aws or azure).' : ' under --no-public-ips, --redact or --emit-manifest.'));
+        process.exitCode = 1;
+        return;
+      }
+      const resolved = resolveUploadClient(args);
+      if ('problem' in resolved) {
+        console.error(resolved.problem);
+        process.exitCode = 1;
+        return;
+      }
+      uploadClient = resolved;
+    }
+
     const pricingResult = wantPublicIps ? loadPublicIpPricing(args) : null;
     const publicIpPricing = pricingResult && !('problem' in pricingResult) ? pricingResult : null;
     if (pricingResult && 'problem' in pricingResult) {
@@ -595,14 +684,15 @@ async function main() {
     // failure here (most likely a policy without the extra Describe calls)
     // skips the summary rather than failing a scan that answered its main
     // question. Region and subscription refusals are already warnings inside.
-    let publicIps: PublicIpSection | null = null;
+    let publicIpRun: PublicIpRun | null = null;
     if (wantPublicIps && publicIpPricing) {
       try {
-        publicIps = await runPublicIpScan(publicIpRunOptions(args, publicIpClouds), publicIpPricing.override);
+        publicIpRun = await runPublicIpScan(publicIpRunOptions(args, publicIpClouds), publicIpPricing.override);
       } catch (error) {
         console.error(`Public IP summary skipped: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    const publicIps: PublicIpSection | null = publicIpRun?.section ?? null;
 
     // Set here rather than at the end, because every branch below returns
     // its own way and one of them would otherwise skip it. Nothing was
@@ -708,6 +798,16 @@ async function main() {
     // friends) never fail a build. Mirrors terraform plan -detailed-exitcode.
     if (args.failOnOverlap && report.clusters.length > 0) {
       process.exitCode = 1;
+    }
+    if (uploadClient) {
+      if (publicIpRun) {
+        await uploadPublicIpRun(publicIpRun, args, uploadClient);
+      } else {
+        // The summary was skipped above, and said why; an upload asked for
+        // and not made is a failed run, not a quiet one.
+        console.error('Nothing uploaded: the public IP part of this scan did not run (see above).');
+        process.exitCode = 1;
+      }
     }
     if (args.failOnIdle && publicIps) applyIdleExitCode(publicIps);
 

@@ -1,7 +1,8 @@
-// One JSON GET with a timeout and a bounded retry, for the two plain HTTP
-// calls the public IP scan makes: the public Azure Retail Prices API, and
-// the Azure Resource Manager list of VM power states. Every outbound call
-// carries both (AGENTS.md, Security).
+// One GET with a timeout and a bounded retry, for the plain HTTP calls the
+// public IP scan makes: the public Azure Retail Prices API, the Azure
+// Resource Manager list of VM power states, and the provider range files
+// the dangling DNS check reads (AWS ip-ranges.json, Azure Service Tags).
+// Every outbound call carries both (AGENTS.md, Security).
 
 export class HttpJsonError extends Error {
   constructor(message: string, readonly status: number | null) {
@@ -17,7 +18,16 @@ export interface GetJsonOptions {
   retries?: number;
 }
 
-export async function getJsonWithRetry(url: string, options: GetJsonOptions = {}): Promise<unknown> {
+export function getJsonWithRetry(url: string, options: GetJsonOptions = {}): Promise<unknown> {
+  return getWithRetry(url, options, (response) => response.json());
+}
+
+/** The same, for a body that is not JSON (the Azure download page is HTML). */
+export function getTextWithRetry(url: string, options: GetJsonOptions = {}): Promise<string> {
+  return getWithRetry(url, options, (response) => response.text());
+}
+
+async function getWithRetry<T>(url: string, options: GetJsonOptions, read: (response: Response) => Promise<T>): Promise<T> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? 20_000;
   const retries = options.retries ?? 2;
@@ -27,7 +37,7 @@ export async function getJsonWithRetry(url: string, options: GetJsonOptions = {}
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const response = await fetchImpl(url, { headers: options.headers, signal: AbortSignal.timeout(timeoutMs) });
-      if (response.ok) return await response.json();
+      if (response.ok) return await read(response);
       lastStatus = response.status;
       lastError = `HTTP ${response.status}`;
       // A 4xx other than 429 will not improve on a retry: a 403 is a

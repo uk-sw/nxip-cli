@@ -309,3 +309,76 @@ export interface NxipProposal {
   createdAt: string;
   decidedAt: string | null;
 }
+
+// observations.ts, POST /v1/public/addresses: one address of an upload.
+// The strict schema refuses any field it does not list, so this is exactly
+// its fields and no more.
+export interface NxipPublicAddressItem {
+  region: string;
+  publicIp: string;
+  kind: 'eip' | 'auto_assigned' | 'service_managed' | 'azure_public_ip';
+  resourceId: string;
+  attachedTo: { type: string; id: string | null } | null;
+  status: 'idle' | 'attached_to_stopped' | 'in_use' | 'in_use_not_billed';
+  byoip: boolean;
+  owner: string | null;
+  tags: Record<string, string>;
+  monthlyCostUsd: number;
+}
+
+// observations.ts publicPrefixInputSchema.
+export interface NxipPublicPrefixItem {
+  region: string;
+  resourceId: string;
+  cidr: string;
+  totalIps: number;
+  allocatedIps: number;
+  utilisationPct: number;
+  monthlyCostUsd: number;
+  owner: string | null;
+  tags: Record<string, string>;
+}
+
+// One cloud scope, sent whole: `prefixes` is required, [] when there are none.
+export interface NxipPublicAddressUpload {
+  cloud: 'aws' | 'azure';
+  scope: string;
+  addresses: NxipPublicAddressItem[];
+  prefixes: NxipPublicPrefixItem[];
+}
+
+// observations.ts uploadCountsSchema.
+export interface NxipUploadCounts {
+  received: number;
+  added: number;
+  stillPresent: number;
+  reappeared: number;
+  markedGone: number;
+}
+
+export interface NxipPublicAddressUploadResult {
+  cloud: string;
+  scope: string;
+  addresses: NxipUploadCounts;
+  prefixes: NxipUploadCounts;
+  uploadedAt: string;
+}
+
+// observations.ts dnsRecordInputSchema.
+export interface NxipDnsRecordItem {
+  zoneName: string;
+  zoneId: string;
+  name: string;
+  type: 'A' | 'AAAA' | 'CNAME';
+  target: string;
+  aliasTarget: string | null;
+  ttl: number | null;
+}
+
+export interface NxipDnsUpload {
+  provider: 'route53' | 'azure_dns';
+  scope: string;
+  records: NxipDnsRecordItem[];
+}
+
+export type NxipDnsUploadResult = NxipUploadCounts & { provider: string; scope: string; uploadedAt: string };

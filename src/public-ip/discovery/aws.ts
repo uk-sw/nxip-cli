@@ -21,7 +21,7 @@ import type {
   NetworkInterfaceAssociation,
   Subnet,
 } from '@aws-sdk/client-ec2';
-import { AwsScanError, describeAwsFailure, isCredentialsFailure, resolveAccountId, resolveAwsRegions } from '../../aws.js';
+import { AwsScanError, describeAwsFailure, isCredentialsFailure, isScpExplicitDeny, resolveAccountId, resolveAwsRegions } from '../../aws.js';
 import { mapWithConcurrency } from '../../concurrency.js';
 import { PRICE_KEYS } from '../pricing/index.js';
 import type { PublicIpStatus } from '../types.js';
@@ -59,11 +59,14 @@ export async function discoverAwsPublicIps(options: AwsPublicIpOptions = {}): Pr
   }
 
   const seedRegion = options.regions?.[0] ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? 'us-east-1';
+  let narrowed: string | null = null;
   const [regions, account] = await Promise.all([
-    resolveAwsRegions(sdk, seedRegion, options.regions),
+    resolveAwsRegions(sdk, seedRegion, options.regions, (reason) => (narrowed = reason)),
     resolveAccountId(seedRegion),
   ]);
 
+  const failedRegions: string[] = [];
+  const scpDeniedRegions: string[] = [];
   const perRegion = await mapWithConcurrency(regions, REGION_CONCURRENCY, async (region) => {
     try {
       return await scanRegion(sdk, region, account);
@@ -71,18 +74,51 @@ export async function discoverAwsPublicIps(options: AwsPublicIpOptions = {}): Pr
       // An identity that does not work will not work in the next region
       // either: stop and say so once, rather than once per region.
       if (isCredentialsFailure(error)) throw new AwsScanError(describeAwsFailure(error, AWS_PUBLIC_IP_PERMISSIONS));
-      // Anything else (an opt-in region, an SCP that denies one region) is
-      // that region's problem. Said, and the scan carries on (spec 4.1).
+      // A region the organization denies outright cannot hold addresses
+      // anyone can use, so it counts as not in use and the account stays
+      // whole (spec section 0c, item 2): otherwise every account under
+      // Control Tower's region deny could never be uploaded. Named below.
+      if (error instanceof ScpDeniedRegion) {
+        scpDeniedRegions.push(region);
+        return { records: [], prefixes: [], autoAssignSubnets: [], warnings: [] };
+      }
+      // Anything else (an opt-in region, a missing permission, throttling)
+      // is that region's problem. Said, and the scan carries on (spec 4.1),
+      // but the account is no longer read whole.
+      failedRegions.push(region);
       return { records: [], prefixes: [], autoAssignSubnets: [], warnings: [`aws ${region}: ${describeAwsFailure(error, AWS_PUBLIC_IP_PERMISSIONS)}`] };
     }
   });
+
+  const warnings = perRegion.flatMap((r) => r.warnings);
+  if (scpDeniedRegions.length > 0) {
+    const n = scpDeniedRegions.length;
+    warnings.push(`aws: ${n} region${n === 1 ? ' is' : 's are'} denied by a service control policy and counted as not in use: ${[...scpDeniedRegions].sort().join(', ')}`);
+  }
 
   return {
     records: perRegion.flatMap((r) => r.records),
     prefixes: [],
     autoAssignSubnets: perRegion.flatMap((r) => r.autoAssignSubnets),
-    warnings: perRegion.flatMap((r) => r.warnings),
+    warnings,
+    scopes: [{ cloud: 'aws', scope: account ?? 'unknown', problem: accountProblem(account, options.regions, narrowed, failedRegions) }],
   };
+}
+
+/**
+ * Why this account cannot be uploaded whole, or null when it can. One
+ * account is one scope, and every region is part of it, so a run that read
+ * some regions and not others has not read the scope.
+ */
+function accountProblem(account: string | null, requested: string[] | undefined, narrowed: string | null, failedRegions: string[]): string | null {
+  const problems: string[] = [];
+  if (!account) problems.push('the AWS account id could not be read (sts:GetCallerIdentity)');
+  if (requested && requested.length > 0) problems.push('only the regions passed with --region were read');
+  // Even when an SCP is why: without the list, which regions exist and are
+  // allowed is unknown, so the account cannot be called read whole.
+  if (narrowed) problems.push(narrowed);
+  if (failedRegions.length > 0) problems.push(`${failedRegions.length} region${failedRegions.length === 1 ? '' : 's'} could not be read (${[...failedRegions].sort().join(', ')})`);
+  return problems.length > 0 ? problems.join('; ') : null;
 }
 
 async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: string, account: string | null): Promise<PublicIpDiscovery> {
@@ -92,7 +128,16 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
   // DescribeAddresses does not paginate. The other three do, and NextToken
   // is followed rather than assuming one page: an estate with enough
   // addresses to be worth costing is the kind that pages.
-  const addresses = (await client.send(new sdk.DescribeAddressesCommand({}))).Addresses ?? [];
+  //
+  // The first call is the one that decides whether the region is denied
+  // outright. Only a deny here counts: once something has been read, the
+  // region is in use, and a deny on a later call is a failure like any other.
+  let addresses: Address[];
+  try {
+    addresses = (await client.send(new sdk.DescribeAddressesCommand({}))).Addresses ?? [];
+  } catch (error) {
+    throw isScpExplicitDeny(error) ? new ScpDeniedRegion(region) : error;
+  }
 
   const interfaces: NetworkInterface[] = [];
   let token: string | undefined;
@@ -186,6 +231,7 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
       // Instance tags first, the address's own on top: an Elastic IP is
       // rarely tagged with an owner, the instance it serves usually is.
       tags: { ...tagsFromList(instance?.Tags), ...tagsFromList(address.Tags) },
+      ownTagKeys: Object.keys(tagsFromList(address.Tags)),
       priceKey: byoip ? PRICE_KEYS.awsByoip : PRICE_KEYS.awsIpv4,
     });
   }
@@ -219,6 +265,7 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
         status: instanceStopped(instance) ? 'attached_to_stopped' : 'in_use',
         byoip: false,
         tags: { ...tagsFromList(instance?.Tags), ...tagsFromList(ni.TagSet) },
+        ownTagKeys: Object.keys(tagsFromList(ni.TagSet)),
         priceKey: PRICE_KEYS.awsIpv4,
       });
     }
@@ -235,6 +282,13 @@ async function scanRegion(sdk: typeof import('@aws-sdk/client-ec2'), region: str
   }));
 
   return { records: [...records.values()], prefixes: [], autoAssignSubnets, warnings };
+}
+
+/** A region whose first read was refused by an explicit deny in a service control policy. */
+class ScpDeniedRegion extends Error {
+  constructor(readonly region: string) {
+    super(`${region} is denied by a service control policy`);
+  }
 }
 
 /**

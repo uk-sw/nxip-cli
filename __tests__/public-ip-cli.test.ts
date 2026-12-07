@@ -25,6 +25,16 @@ vi.mock('../src/public-ip/discovery/aws.js', () => ({
   }),
 }));
 
+// DNS is read by default beside the addresses; these tests are about the
+// address side, so it reads as an account with no zones. Mocked, never the
+// real SDK: no test may reach a real AWS or Azure account.
+vi.mock('../src/public-ip/dns/route53.js', () => ({
+  discoverRoute53Records: vi.fn(async () => ({ records: [], scopes: [{ provider: 'route53', scope: '111122223333', problem: null }], warnings: [] })),
+}));
+vi.mock('../src/public-ip/dns/azure-dns.js', () => ({
+  discoverAzureDnsRecords: vi.fn(async () => ({ records: [], scopes: [], warnings: [] })),
+}));
+
 vi.mock('../src/aws.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/aws.js')>()),
   discoverAws: vi.fn(async () => ({ provider: 'aws', account: '111122223333', regions: ['eu-west-2'], networks: state.networks, subnets: [] })),
@@ -224,7 +234,7 @@ describe('--refresh-prices', () => {
 
   it('uses the live table when the fetch works, and says so', async () => {
     const d = deps(async () => ({ generatedAt: '2026-12-05', currency: 'USD', regions: { uksouth: { 'azure:Standard:Static:Regional': 0.005 } }, default: {} }));
-    const section = await runPublicIpScan({ providers: ['azure'], refreshPrices: true }, { prices: {}, fxRates: {} }, d);
+    const { section } = await runPublicIpScan({ providers: ['azure'], refreshPrices: true }, { prices: {}, fxRates: {} }, d);
     expect(section.pricing).toMatchObject({ source: 'live', generatedAt: '2026-12-05' });
   });
 
@@ -232,7 +242,7 @@ describe('--refresh-prices', () => {
     const d = deps(async () => {
       throw new Error('Could not fetch Azure prices (HTTP 503).');
     });
-    const section = await runPublicIpScan({ providers: ['azure'], refreshPrices: true }, { prices: {}, fxRates: {} }, d);
+    const { section } = await runPublicIpScan({ providers: ['azure'], refreshPrices: true }, { prices: {}, fxRates: {} }, d);
     expect(section.pricing.source).toBe('bundled');
     expect(section.warnings[0]).toContain('--refresh-prices: Could not fetch Azure prices (HTTP 503). Using the bundled Azure prices.');
   });

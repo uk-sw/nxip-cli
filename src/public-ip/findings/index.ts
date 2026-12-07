@@ -41,7 +41,8 @@ export function buildPublicIpSection(discovery: PublicIpDiscovery, options: Buil
   const book = options.priceBook;
 
   const records: PublicIpRecord[] = discovery.records
-    .map(({ priceKey, ...record }) => ({
+    // ownTagKeys is for the upload only (see discovery/types.ts), not the report.
+    .map(({ priceKey, ownTagKeys: _ownTagKeys, ...record }) => ({
       ...record,
       owner: resolveOwner(record.tags, ownerTags),
       monthlyCostUsd: monthlyUsd(resolvePrice(book, priceKey, record.region).usdPerIpHour),
