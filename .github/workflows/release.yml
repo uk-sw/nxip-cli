@@ -54,6 +54,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Audit dependencies for known vulnerabilities
+        run: npm audit --audit-level=high
 
       # Refuse to publish a tag that disagrees with package.json, which is
       # the easiest release mistake to make and the most confusing to debug

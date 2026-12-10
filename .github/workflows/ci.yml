@@ -18,3 +18,11 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # The CLI is a security scanner people install with npx, so it is held
+      # to high, not critical: a high advisory in what it ships is one a
+      # security engineer will find with npm audit before they trust its
+      # findings. 0.16.0 shipped two criticals because this step did not
+      # exist. An advisory is fixed with a version or floor bump, never an
+      # exclusion (AGENTS.md).
+      - name: Audit dependencies for known vulnerabilities
+        run: npm audit --audit-level=high
