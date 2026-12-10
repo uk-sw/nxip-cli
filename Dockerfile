@@ -9,7 +9,7 @@
 # One stage, Node slim, no build tools: everything nxip-cli depends on is
 # pure JavaScript except ssh2's optional cpu-features binding, which is
 # skipped without a compiler and changes nothing but a cipher benchmark.
-FROM node:24-slim
+FROM node:25-slim
 
 # GHCR links a package to its repository through this label and nothing
 # else. Without it the package is its own unlinked, private thing: the
