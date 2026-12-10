@@ -31,7 +31,7 @@ jobs:
       # link back to the commit and workflow that produced the tarball.
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           # Trusted publishing needs Node >= 22.14.0 and npm >= 11.5.1. CI
@@ -86,7 +86,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # npm serves a fresh version's metadata before its tarball for a few
       # minutes after publish, and `npm install` in the build would meet the
